@@ -1,20 +1,144 @@
 """Qt profile dashboard and recent-match cards."""
 
-from PySide6.QtCore import QDateTime, QRectF, Qt
+from PySide6.QtCore import QDateTime, QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
-from PySide6.QtWidgets import QBoxLayout, QComboBox, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QBoxLayout, QComboBox, QGridLayout, QHBoxLayout, QLineEdit, QVBoxLayout, QWidget
 
 from artwork import asset_path
 from dashboard_charts import MONTHS, RANK_NAMES, MonthChart, RankChart, rank_emblem
 from widgets import button, icon_label, label, panel
 from worker import DDRAGON
 from connection import connection_view
+from palette import ACCENT, ACTIVE, BAD, GOOD, LINE, MUTED, PANEL
 
 
 QUEUE_NAMES = {420: "Solo/Duo", 440: "Flex", 400: "Обычная", 430: "Обычная", 450: "ARAM",
                480: "Быстрая игра", 490: "Быстрая игра", 1700: "Арена", 2400: "ARAM: Хаос"}
 OVERVIEW_MATCHES = 3
 HISTORY_PAGE = 12
+SUMMARY_RECENT = 20
+
+
+def valid_count(value):
+    return type(value) is int and value >= 0
+
+
+def match_kda(item):
+    values = item.get("kda")
+    return values if isinstance(values, (list, tuple)) and len(values) == 3 and all(map(valid_count, values)) else None
+
+
+def match_cs_rate(item):
+    cs, duration = item.get("cs"), item.get("duration")
+    return cs * 60 / duration if valid_count(cs) and type(duration) is int and duration > 0 else None
+
+
+def filter_matches(matches, champion="", result="all", queue="all"):
+    """Apply the same history criteria to the current snapshot or visible list."""
+    champion = str(champion or "").strip().casefold()
+    return [item for item in matches if isinstance(item, dict)
+            and (not champion or any(champion in str(item.get(key) or "").casefold()
+                                     for key in ("champion", "portrait")))
+            and (result == "all" or item.get("win") is (result == "win"))
+            and (queue == "all" or item.get("queue") == queue)]
+
+
+def summarize_matches(matches, period="recent", *, available=False, has_more=False):
+    """Summarize loaded rows only; unknown values never become zero samples."""
+    if period not in {"recent", "all"}:
+        raise ValueError("Unknown summary period")
+    rows = list(matches[:SUMMARY_RECENT] if period == "recent" else matches)
+    results = [item["win"] for item in rows if type(item.get("win")) is bool]
+    kdas = [values for item in rows if (values := match_kda(item)) is not None]
+    cs_rows = [item for item in rows if valid_count(item.get("cs"))]
+    rate_rows = [item for item in rows if match_cs_rate(item) is not None]
+    kills, deaths, assists = (sum(values[i] for values in kdas) for i in range(3))
+    trend_rows = list(reversed(rows[:SUMMARY_RECENT]))
+    activity = {}
+    for item in trend_rows:
+        stamp = item.get("playedAt")
+        if type(stamp) is int and stamp > 0:
+            day = QDateTime.fromMSecsSinceEpoch(stamp).toString("yyyy-MM-dd")
+            activity[day] = activity.get(day, 0) + 1
+    return {"period": period, "recentLimit": SUMMARY_RECENT, "loaded": len(matches), "games": len(rows),
+            "wins": sum(results), "losses": len(results) - sum(results), "resultGames": len(results),
+            "winrate": 100 * sum(results) / len(results) if results else None,
+            "kda": (kills + assists) / max(1, deaths) if kdas else None, "kdaGames": len(kdas),
+            "kdaTotals": {"kills": kills, "deaths": deaths, "assists": assists} if kdas else None,
+            "cs": sum(item["cs"] for item in cs_rows) / len(cs_rows) if cs_rows else None,
+            "csGames": len(cs_rows),
+            "csPerMinute": sum(item["cs"] for item in rate_rows) * 60 / sum(item["duration"] for item in rate_rows) if rate_rows else None,
+            "csPerMinuteGames": len(rate_rows), "historyAvailable": bool(available), "hasMore": bool(has_more),
+            "trends": {"win": [item.get("win") if type(item.get("win")) is bool else None for item in trend_rows],
+                       "kda": [(values[0] + values[2]) / max(1, values[1]) if (values := match_kda(item)) is not None else None for item in trend_rows],
+                       "csPerMinute": [match_cs_rate(item) for item in trend_rows],
+                       "games": [{"date": day, "games": activity[day]} for day in sorted(activity)]}}
+
+
+class MiniTrend(QWidget):
+    """Small trends with gaps for missing observations, rather than invented zeroes."""
+    def __init__(self, kind):
+        super().__init__()
+        self.kind, self.values = kind, []
+        self.setFixedHeight(32)
+
+    def set_data(self, values):
+        self.values = list(values)
+        self.update()
+
+    def paintEvent(self, _event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        box = QRectF(self.rect()).adjusted(1, 2, -1, -2)
+        values = self.values
+        if not values or not any(value is not None for value in values):
+            painter.setPen(QColor(LINE))
+            painter.drawLine(box.bottomLeft(), box.bottomRight())
+            return
+        step = box.width() / max(1, len(values))
+        if self.kind == "win":
+            for index, value in enumerate(values):
+                painter.fillRect(QRectF(box.left() + index * step, box.top() + 4, max(1, step - 3), box.height() - 8),
+                                 QColor(ACCENT if value is True else ACTIVE if value is False else PANEL))
+            return
+        if self.kind == "games":
+            maximum = max(values) or 1
+            for index, value in enumerate(values):
+                height = box.height() * value / maximum
+                painter.fillRect(QRectF(box.left() + index * step, box.bottom() - height, max(1, step - 3), height), QColor(ACCENT))
+            return
+        known = [value for value in values if value is not None]
+        low, high = min(known), max(known)
+        span = high - low or max(high, 1)
+        painter.setPen(QPen(QColor(ACCENT), 1.6))
+        previous = None
+        for index, value in enumerate(values):
+            if value is None:
+                previous = None
+                continue
+            point = QPointF(box.left() + index * box.width() / max(1, len(values) - 1),
+                            box.bottom() - 3 - (value - low) / span * (box.height() - 6))
+            if previous is not None:
+                painter.drawLine(previous, point)
+            else:
+                painter.drawEllipse(point, 1.5, 1.5)
+            previous = point
+
+
+class SummaryMetric(QWidget):
+    def __init__(self, title, kind):
+        super().__init__()
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        frame, content = card()
+        layout.addWidget(frame)
+        content.addWidget(label(title, "dashboardMuted"))
+        self.value = label("—", "dashboardPercent")
+        self.visual = MiniTrend(kind)
+        self.note = label("Нет данных", "dashboardMuted", wrap=True)
+        content.addWidget(self.value)
+        content.addWidget(self.visual)
+        content.addWidget(self.note)
 
 
 def logo_path():
@@ -158,7 +282,7 @@ class MatchCard(QWidget):
         self.portrait_url = f"{DDRAGON}/cdn/{patch}/img/champion/{key}.png" if key and patch else ""
         self.initials = champion[:2].upper() if key else "—"
         win = item.get("win")
-        color = "#a4d3ba" if win is True else "#e3a2ae" if win is False else "#aba1bb"
+        color = GOOD if win is True else BAD if win is False else MUTED
         self.edge = QColor(color)
 
         row = QHBoxLayout(self)
@@ -232,7 +356,7 @@ class MatchCard(QWidget):
         border = QPainterPath()
         border.addRoundedRect(bounds, 12, 12)
         painter.setClipPath(border)
-        painter.fillRect(bounds, QColor("#191820"))
+        painter.fillRect(bounds, QColor(PANEL))
         if not self.splash.isNull():
             target = QRectF(bounds.width() * 0.36, 0, bounds.width() * 0.64, bounds.height())
             scale = max(target.width() / self.splash.width(), target.height() / self.splash.height())
@@ -240,13 +364,16 @@ class MatchCard(QWidget):
             source = QRectF((self.splash.width() - width) * 0.62, (self.splash.height() - height) * 0.30, width, height)
             painter.drawPixmap(target, self.splash, source)
             fade = QLinearGradient(target.topLeft(), target.topRight())
-            fade.setColorAt(0, QColor("#191820"))
-            fade.setColorAt(0.48, QColor(21, 19, 29, 163))
-            fade.setColorAt(1, QColor(21, 19, 29, 168))
+            fade.setColorAt(0, QColor(PANEL))
+            middle, end = QColor(PANEL), QColor(PANEL)
+            middle.setAlpha(200)
+            end.setAlpha(210)
+            fade.setColorAt(0.48, middle)
+            fade.setColorAt(1, end)
             painter.fillRect(target, fade)
         painter.fillRect(QRectF(0, 0, 4, bounds.height()), self.edge)
         painter.setClipping(False)
-        painter.setPen(QPen(QColor("#35303f")))
+        painter.setPen(QPen(QColor(LINE)))
         painter.drawPath(border)
 
 
@@ -255,8 +382,11 @@ class MatchList(QWidget):
         super().__init__()
         self.artwork, self.open_review, self.overview = artwork, open_review, overview
         self.limit = OVERVIEW_MATCHES if overview else HISTORY_PAGE
+        self.visible_limit = self.limit
         self.matches = []
+        self.filtered_matches = []
         self.has_more = False
+        self.available = False
         self.rows = []
         self.compact_width = 1000
         layout = QVBoxLayout(self)
@@ -271,6 +401,27 @@ class MatchList(QWidget):
             header.addWidget(self.history)
             header.setSpacing(6)
             layout.addLayout(header)
+        else:
+            self.filters = QBoxLayout(QBoxLayout.Direction.LeftToRight)
+            self.filters.setSpacing(8)
+            self.filter_champion = QLineEdit()
+            self.filter_champion.setPlaceholderText("Поиск чемпиона")
+            self.filter_champion.setAccessibleName("Поиск чемпиона в загруженной истории")
+            self.filter_champion.setClearButtonEnabled(True)
+            self.filter_result = QComboBox()
+            self.filter_result.setAccessibleName("Результат матча")
+            for text, value in (("Все результаты", "all"), ("Победы", "win"), ("Поражения", "loss")):
+                self.filter_result.addItem(text, value)
+            self.filter_queue = QComboBox()
+            self.filter_queue.setAccessibleName("Режим матча")
+            self.filter_queue.addItem("Все режимы", "all")
+            for field in (self.filter_champion, self.filter_result, self.filter_queue):
+                field.setProperty("role", "dashboardQueue")
+                self.filters.addWidget(field, 2 if field is self.filter_champion else 1)
+            layout.addLayout(self.filters)
+            self.filter_champion.textChanged.connect(self.apply_filters)
+            self.filter_result.currentIndexChanged.connect(self.apply_filters)
+            self.filter_queue.currentIndexChanged.connect(self.apply_filters)
         self.cards = QVBoxLayout()
         self.cards.setSpacing(8)
         layout.addLayout(self.cards)
@@ -278,24 +429,72 @@ class MatchList(QWidget):
         layout.addWidget(self.empty)
         self.more = button("Показать ещё", self.show_more, "dashboardReview")
         layout.addWidget(self.more, alignment=Qt.AlignmentFlag.AlignLeft)
+        self.count = label("", "dashboardMuted", wrap=True)
+        layout.addWidget(self.count)
 
     def populate(self, matches, available, has_more=False):
-        if matches[:len(self.rows)] != self.matches[:len(self.rows)]:
-            self.replace_rows(matches[:self.limit])
-        self.matches, self.has_more = matches, has_more
-        self.add_rows()
-        self.empty.setText("В истории пока нет матчей." if available else "История появится после подключения к клиенту.")
-        self.empty.setVisible(not matches)
+        self.matches, self.has_more, self.available = list(matches), bool(has_more), bool(available)
+        if not self.overview:
+            selected = self.filter_queue.currentData()
+            choices = sorted({item["queue"] for item in self.matches if type(item.get("queue")) is int})
+            current = [self.filter_queue.itemData(index) for index in range(1, self.filter_queue.count())]
+            if choices != current:
+                self.filter_queue.blockSignals(True)
+                self.filter_queue.clear()
+                self.filter_queue.addItem("Все режимы", "all")
+                for queue in choices:
+                    self.filter_queue.addItem(QUEUE_NAMES.get(queue, f"Режим {queue}"), queue)
+                self.filter_queue.setCurrentIndex(max(0, self.filter_queue.findData(selected)))
+                self.filter_queue.blockSignals(False)
+        self.render_matches()
+
+    def filter_state(self):
+        return {"champion": self.filter_champion.text() if not self.overview else "",
+                "result": self.filter_result.currentData() if not self.overview else "all",
+                "queue": self.filter_queue.currentData() if not self.overview else "all",
+                "loaded": len(self.matches), "matched": len(self.filtered_matches), "shown": len(self.rows),
+                "hasMore": self.has_more, "available": self.available, "pageSize": HISTORY_PAGE,
+                "requested": self.limit, "incomplete": self.has_more}
+
+    def set_champion_filter(self, key):
+        if not self.overview:
+            self.filter_champion.setText(str(key or ""))
+
+    def apply_filters(self):
+        self.visible_limit = OVERVIEW_MATCHES if self.overview else HISTORY_PAGE
+        self.render_matches()
+
+    def render_matches(self):
+        state = self.filter_state()
+        self.filtered_matches = filter_matches(self.matches, state["champion"], state["result"], state["queue"])
+        desired = self.filtered_matches[:self.visible_limit]
+        if desired != [row.item for row in self.rows]:
+            self.replace_rows(desired)
+        if not self.matches:
+            text = "В истории пока нет матчей." if self.available else "История появится после подключения к клиенту."
+        else:
+            text = "В загруженных матчах совпадений нет. Измените фильтры или загрузите ещё матчи." if self.has_more else "В загруженных матчах совпадений нет."
+        self.empty.setText(text)
+        self.empty.setVisible(not self.filtered_matches)
+        suffix = " · История загружена частично" if self.has_more else ""
+        self.count.setText(f"Показано {len(self.rows)} из {len(self.filtered_matches)} · Загружено матчей: {len(self.matches)}{suffix}")
+        self.count.setVisible(not self.overview and bool(self.matches or self.available))
         self.update_more()
 
     def show_more(self):
-        if self.limit <= len(self.matches):
-            self.limit += HISTORY_PAGE
-        self.add_rows()
-        self.update_more()
+        if self.overview:
+            return
+        self.visible_limit += HISTORY_PAGE
+        if len(self.filtered_matches) <= len(self.rows) and self.has_more:
+            self.limit = max(self.limit + HISTORY_PAGE, len(self.matches) + HISTORY_PAGE)
+        else:
+            self.limit = max(self.limit, self.visible_limit)
+        self.render_matches()
 
     def update_more(self):
-        self.more.setVisible(not self.overview and (self.has_more or len(self.matches) > self.limit))
+        pending_loaded = len(self.filtered_matches) > self.visible_limit
+        self.more.setText("Показать ещё" if pending_loaded else "Загрузить ещё матчи")
+        self.more.setVisible(not self.overview and (self.has_more or pending_loaded))
         self.update_focus_order()
 
     def update_focus_order(self):
@@ -337,7 +536,7 @@ class MatchList(QWidget):
             replacement.review.setFocus(Qt.FocusReason.OtherFocusReason)
 
     def add_rows(self):
-        for item in self.matches[len(self.rows):self.limit]:
+        for item in self.filtered_matches[len(self.rows):self.visible_limit]:
             self.add_row(item)
 
     def add_row(self, item):
@@ -353,6 +552,8 @@ class MatchList(QWidget):
 
     def reflow(self, width):
         self.compact_width = width
+        if not self.overview:
+            self.filters.setDirection(QBoxLayout.Direction.TopToBottom if width < 600 else QBoxLayout.Direction.LeftToRight)
         for row in self.rows:
             row.set_compact(width)
 
@@ -361,6 +562,7 @@ class Dashboard(QWidget):
     def __init__(self, artwork, open_review, open_history, open_latest):
         super().__init__()
         self.data = {}
+        self.profile_external = False
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(16)
@@ -416,11 +618,35 @@ class Dashboard(QWidget):
         activity.addWidget(self.activity)
         self.charts.addWidget(activity_panel, 2)
         layout.addWidget(self.charts_area)
+
+        summary_header = QHBoxLayout()
+        summary_header.addWidget(label("Текущая форма", "dashboardSection"), 1)
+        self.summary_period = QComboBox()
+        self.summary_period.setProperty("role", "dashboardQueue")
+        self.summary_period.setAccessibleName("Период сводки матчей")
+        self.summary_period.addItem("Последние 20", "recent")
+        self.summary_period.addItem("Все загруженные", "all")
+        self.summary_period.currentIndexChanged.connect(self.paint_summary)
+        summary_header.addWidget(self.summary_period)
+        layout.addLayout(summary_header)
+        self.summary_area = QWidget()
+        self.summary_grid = QGridLayout(self.summary_area)
+        self.summary_grid.setContentsMargins(0, 0, 0, 0)
+        self.summary_grid.setSpacing(12)
+        self.summary_cards = {"winrate": SummaryMetric("Победы", "win"),
+                              "kda": SummaryMetric("KDA", "kda"),
+                              "csPerMinute": SummaryMetric("Фарм / мин", "csPerMinute"),
+                              "games": SummaryMetric("Матчи", "games")}
+        self.summary_columns = None
+        layout.addWidget(self.summary_area)
+        self.summary_note = label("", "dashboardMuted", wrap=True)
+        layout.addWidget(self.summary_note)
         self.matches = MatchList(artwork, open_review, overview=True, open_history=open_history, open_latest=open_latest)
         layout.addWidget(self.matches)
         self.columns = None
         self.card_keys = None
         self.reflow(1000)
+        self.paint_summary()
 
     def populate(self, data, connection=None):
         self.data = data
@@ -464,6 +690,46 @@ class Dashboard(QWidget):
         self.activity.set_data(month)
         self.matches.populate(data.get("matches", []), data.get("historyAvailable", False))
         self.paint_trend()
+        self.paint_summary()
+
+    def summary_model(self, period=None):
+        return summarize_matches(self.data.get("matches", []), period or self.summary_period.currentData(),
+                                 available=self.data.get("historyAvailable", False),
+                                 has_more=self.data.get("historyHasMore", False))
+
+    def paint_summary(self):
+        model = self.summary_model()
+        for key, metric in self.summary_cards.items():
+            value = model[key]
+            if value is None:
+                text = "—"
+            elif key == "games":
+                text = str(value)
+            else:
+                decimals = 1 if key in {"winrate", "csPerMinute"} else 2
+                text = f"{value:.{decimals}f}".rstrip("0").rstrip(".").replace(".", ",")
+                if key == "winrate":
+                    text += "%"
+            metric.value.setText(text)
+            trend = model["trends"]["win" if key == "winrate" else key]
+            metric.visual.set_data([day["games"] for day in trend] if key == "games" else trend)
+            samples = model[{"winrate": "resultGames", "kda": "kdaGames", "csPerMinute": "csPerMinuteGames", "games": "games"}[key]]
+            metric.note.setText(f"Данные: {samples} из {model['games']} матчей" if key != "games" else "По дням · последние 20 игр")
+            metric.visual.setAccessibleName(f"{metric.value.text()} · {metric.note.text()}")
+        scope = "Последние 20" if model["period"] == "recent" else "Все загруженные"
+        note = f"{scope} · Выборка: {model['games']} · Победы: {model['wins']} · Поражения: {model['losses']}"
+        if model["resultGames"] < model["games"]:
+            note += f" · Результат неизвестен: {model['games'] - model['resultGames']}"
+        if model["hasMore"]:
+            note += " · История загружена частично"
+        if not model["historyAvailable"] and not model["games"]:
+            note = "Сводка появится после загрузки истории матчей."
+        self.summary_note.setText(note + " · Мини-графики: до 20 последних загруженных игр" if model["games"] else note)
+
+    def set_profile_external(self, external):
+        self.profile_external = bool(external)
+        self.card_keys = None
+        self.reflow(getattr(self, "content_width", 1000))
 
     def paint_trend(self):
         period = self.data.get("range", ())
@@ -477,6 +743,16 @@ class Dashboard(QWidget):
         self.connection_actions.setDirection(QBoxLayout.Direction.TopToBottom if width < 660 else QBoxLayout.Direction.LeftToRight)
         columns = 3 if width >= 890 else 2 if width >= 590 else 1
         self.matches.reflow(width)
+        summary_columns = 4 if width >= 900 else 2 if width >= 460 else 1
+        if self.summary_columns != summary_columns:
+            self.summary_columns = summary_columns
+            for widget in self.summary_cards.values():
+                self.summary_grid.removeWidget(widget)
+            for index, widget in enumerate(self.summary_cards.values()):
+                self.summary_grid.addWidget(widget, index // summary_columns, index % summary_columns)
+            for index in range(4):
+                self.summary_grid.setColumnStretch(index, int(index < summary_columns))
+        self.profile.setVisible(not self.profile_external)
         card_keys = tuple(key for key in self.ranks if self.data.get("ranks", {}).get(key))
         if columns == self.columns and card_keys == self.card_keys:
             return
@@ -484,7 +760,7 @@ class Dashboard(QWidget):
         self.card_keys = card_keys
         for widget in (self.profile, *self.ranks.values()):
             self.top.removeWidget(widget)
-        cards = [self.profile, *(self.ranks[key] for key in card_keys)]
+        cards = [*(() if self.profile_external else (self.profile,)), *(self.ranks[key] for key in card_keys)]
         if columns == 2 and len(cards) == 3:
             self.top.addWidget(self.profile, 0, 0, 1, 2)
             self.top.addWidget(cards[1], 1, 0)

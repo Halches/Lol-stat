@@ -1,5 +1,36 @@
 LoL Helper — локальный API интерфейса, протокол 1
 
+ЖУРНАЛ И ГРАФИТОВОЕ ОФОРМЛЕНИЕ (3.0.10)
+Прежние menu_overview/menu_history/menu_builds/menu_assistant/menu_settings/
+menu_updates и все команды импорта, помощника и оверлеев сохранены.
+menu_champions открывает чемпионов из загруженной истории; menu_overlays —
+те же рабочие настройки оверлеев. Старый путь через menu_settings сохранён.
+При переключении страниц используются те же экземпляры настроек/обработчики.
+profile_rank_queue (solo/flex) синхронизирован с rank_history_queue.
+journal_primary — основное действие баннера текущей страницы; доступность и
+подпись читаются обычным read control=journal_primary.
+profile_scroll — вертикальная прокрутка профиля и дополнительных разделов в
+невысоком окне; read control=profile_scroll сообщает диапазон для scroll.
+
+overview_period: choice recent/all. recent — до 20 последних загруженных игр;
+all — все загруженные игры, а не обещание полной сезонной истории.
+read model=summary возвращает период, loaded/games/resultGames, wins/losses,
+winrate/kda/csPerMinute, число доступных измерений и реальные mini-trends.
+Неизвестные показатели возвращаются как null; hasMore обозначает частичную историю.
+
+Фильтры истории: history_filter_champion (текст: русское имя или Data Dragon key),
+history_filter_result (all/win/loss), history_filter_queue (all или целое число
+очереди из options, например 420/440). Строка "420" не заменяет число 420.
+read model=history сохраняет прежний неотфильтрованный matches и offset/limit;
+добавляет filters и filteredMatches текущего аккаунта. Показать ещё сохраняет
+догрузку истории из клиента; пустой результат фильтра не означает конец истории.
+
+read model=champions: champions, loaded, available, hasMore. Статистика основана
+только на загруженных матчах текущего профиля. Кнопки перехода к матчам чемпионов
+имеют стабильные смысловые ID champion_<key>_matches; точные ID берите из describe.
+Новый поиск/переход не меняет клиент LoL. Реальный драфт открывается автоматически
+по прежнему gameflow; демонстрационные составы прототипа в основную версию не входят.
+
 МАТЧИ И ПОМОЩНИК
 Драфт и матч поддерживают EUW Solo/Duo (420) и Flex (440).
 Живые оверлеи и помощник также работают в тренировке EUW на Ущелье (3140).

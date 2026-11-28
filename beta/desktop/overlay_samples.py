@@ -3,6 +3,7 @@ from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from textwrap import wrap
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
+from palette import BG, LINE_STRONG
 
 from overlay_themes import (
     BAD, DEFAULT_THEME, FOREGROUND, GOLD, GOOD, MUTED, THEMES, alpha, asset_folder, draw_panel, hud_font,
@@ -253,11 +254,11 @@ def draw_team_bar(painter, rect, theme, gold=None, own_left=True, caption=""):
 
     surface = QLinearGradient(0, top, 0, bottom)
     surface.setColorAt(0, alpha(theme.base, 237))
-    surface.setColorAt(1, alpha("#0c2427", 230))
+    surface.setColorAt(1, alpha(BG, 230))
     painter.fillPath(outline, surface)
     trim = QLinearGradient(0, top, 0, bottom)
     trim.setColorAt(0, alpha(theme.light, 209))
-    trim.setColorAt(1, alpha("#9b895f", 226))
+    trim.setColorAt(1, alpha(LINE_STRONG, 226))
     painter.setPen(QPen(trim, 1))
     painter.setBrush(Qt.BrushStyle.NoBrush)
     painter.drawPath(outline)

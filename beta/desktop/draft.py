@@ -12,11 +12,12 @@ from PySide6.QtWidgets import (
 
 from widgets import button, icon_label, label, panel
 from worker import DDRAGON, ROLES, SUGGESTION_LIMIT, allied_role_slots
+from palette import ACCENT, ACTIVE, BAD, FG, PANEL, RAISED
 
 
-ALLIES = "#aa98e3"
-ENEMIES = "#dc8e9d"
-DAMAGE_COLORS = ("#e4a47f", ALLIES, "#b0d2c5")
+ALLIES = ACCENT
+ENEMIES = BAD
+DAMAGE_COLORS = ("#c5a08a", ALLIES, "#b0d2c5")
 SIDES = (("allies", "Союзники", ALLIES), ("enemies", "Противники", ENEMIES))
 ROLE_ASSETS = (Path(sys._MEIPASS) if getattr(sys, "frozen", False)
                else Path(__file__).resolve().parent / "assets") / "roles"
@@ -88,7 +89,7 @@ class DraftRolePicker(QComboBox):
         if icon and not icon.isNull():
             icon.paint(painter, self.rect().adjusted(5, 5, -5, -5))
         else:
-            painter.setPen(QColor("#dac9ea"))
+            painter.setPen(QColor(FG))
             painter.drawText(self.rect(), Qt.AlignmentFlag.AlignCenter, "?")
 
 
@@ -483,8 +484,8 @@ class ChampionCard(QWidget):
         outline.addRoundedRect(area, 11, 11)
         painter.setClipPath(outline)
         fill = QLinearGradient(area.topLeft(), area.bottomRight())
-        fill.setColorAt(0, QColor("#251e35" if self.side == "allies" else "#2e202a"))
-        fill.setColorAt(1, QColor("#16141f"))
+        fill.setColorAt(0, QColor(RAISED))
+        fill.setColorAt(1, QColor(PANEL))
         painter.fillRect(area, fill)
         if not self.art.isNull():
             scale = max(area.width() / self.art.width(), area.height() / self.art.height())
@@ -498,7 +499,7 @@ class ChampionCard(QWidget):
                 portrait_shade.setColorAt(position, QColor(0, 0, 0, alpha))
             painter.fillRect(area, portrait_shade)
         painter.setClipping(False)
-        stroke = self.color if self.data.get("local") else ("#514662" if self.side == "allies" else "#54404c")
+        stroke = self.color if self.data.get("local") else ("#3d444d" if self.side == "allies" else "#4b4046")
         painter.setPen(QPen(QColor(stroke), 2 if self.data.get("local") else 1))
         painter.drawPath(outline)
 
@@ -523,7 +524,7 @@ class ShareBar(QWidget):
         contour = QPainterPath()
         contour.addRoundedRect(area, self.height_px / 2, self.height_px / 2)
         painter.setClipPath(contour)
-        painter.fillRect(area, QColor("#2a2535" if self.share is None else self.background))
+        painter.fillRect(area, QColor(ACTIVE if self.share is None else self.background))
         if self.share is not None:
             painter.fillRect(QRectF(0, 0, area.width() * self.share, area.height()), QColor(ALLIES))
 
@@ -610,7 +611,7 @@ class DraftScreen(QWidget):
         content.addWidget(label("Оценка по открытым пикам · Data Dragon", "caption", wrap=True))
         for side, title, _color in SIDES:
             content.addWidget(label(title, "captionStrong"))
-            bar = ShareBar("#e4a47f")
+            bar = ShareBar("#c5a08a")
             content.addWidget(bar)
             note = label("", "caption", wrap=True)
             content.addWidget(note)
