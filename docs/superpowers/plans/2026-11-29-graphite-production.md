@@ -42,8 +42,8 @@
 - [x] Independent functional/release review; resolve important findings.
 - [x] Build production spec; packaged CLI schema and 31 tests against embedded automation pass; five voices and journal/rank/role resources present. Clean-runner EXE startup remains the main workflow gate.
 - [x] Prepare v3.0.10 and release notes.
-- [ ] Merge through reviewed PR to main; verify clean-runner smoke/release workflow.
-- [ ] Wait for main release workflow; download published EXE + SHA256SUMS, verify checksum/version, install on PC with old snapshot retained.
+- [x] Merge through reviewed PR #15 to main (77ad0bb); PR and main Windows workflows pass tests, build and packaged smoke.
+- [x] Publish v3.0.10; download EXE + SHA256SUMS and verify checksum/version; install through the existing native updater with successful startup acknowledgment. Old snapshot retained.
 
 ## Ledger
 
@@ -52,3 +52,5 @@
 - Final QA: 54 captures / 30 scenarios, exact requested sizes, no horizontal overflow or missing keyboard controls. Fixed a ranked-profile first-resize minimum-height issue using a scrollable sidebar with semantic `profile_scroll`; fixed offscreen focused-control visibility. Both regression tests were observed failing before the fixes and passing afterwards.
 - Original charts retain season range, divisions/date ticks/emblems, month coverage, calendar selection and keyboard rules. Core session/import/draft/voice/live logic and update settings remain in place. Minor pre-existing narrow draft support-heading clipping and font-fallback-sensitive external arrows do not block actions.
 - Final independent review found no functional blocker. Actual live-client champion-select/import/gameplay cannot be exercised without a running LoL session; release validation uses existing isolation, lock/state and API regressions plus clean-runner EXE startup.
+- Published release: https://github.com/Halches/Lol-stat/releases/tag/v3.0.10. EXE SHA256 `82802fd13fc165ddadefe7f70a3d2e664c409a8950e3fee5167c164a7fd786b8` matches SHA256SUMS and GitHub's asset digest. Published EXE embedded automation passes all 31 checks, resources/version and executable CLI schema verified.
+- Installed `C:/Users/Nikita/Desktop/LoLHelper.exe` matches the release hash. Native updater transaction is complete, startup acknowledged, no error. Its running API reports v3.0.10 and the exact installed path; all eight pages, preserved/new controls and current-profile model consistency checked. Main view left on Overview.
