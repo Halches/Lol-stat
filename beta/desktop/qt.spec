@@ -30,6 +30,7 @@ a = Analysis(
            (str(desktop / "assets/roles"), "roles"), (str(desktop / "assets/ranks"), "ranks"),
            (str(desktop / "assets/overlay-preview"), "overlay-preview"),
            (str(desktop / "assets/overlay-themes"), "overlay-themes"),
+           (str(desktop / "assets/journal"), "journal"),
            *voice_datas],
 )
 # Qt links to Windows ICU. A third-party ICU on the build machine's PATH

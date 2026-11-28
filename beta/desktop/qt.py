@@ -26,7 +26,7 @@ from overlays import OverlayControls
 from connection import connection_view
 from navigation import navigation_icon
 from desktop.live_overlays import LiveFeed
-from time import monotonic
+from journal_pages import ChampionsPage, JournalBanner, ProfileRail
 
 
 PHASES = {
@@ -47,11 +47,14 @@ HOME_CONNECTION = {
 HOME_PAGES = {
     "overview": "Главная",
     "history": "История матчей",
+    "champions": "Чемпионы",
+    "overlays": "Оверлеи",
     "builds": "Сборки",
     "assistant": "Голосовой помощник",
     "settings": "Настройки",
     "updates": "Обновление",
 }
+PRIMARY_PAGES = {"overview": "Обзор", "history": "Матчи", "champions": "Чемпионы", "overlays": "Оверлеи"}
 REVIEW_RETRY_SECONDS = 30
 
 
@@ -115,18 +118,25 @@ class Window(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.overlays = OverlayControls(self, self.settings, self.artwork, self.loadout_catalog, probe=self.probe)
 
-        outer = QHBoxLayout(self)
+        outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.setSpacing(0)
         self.home_page = "overview"
         self.menu_sidebar = self.build_menu_sidebar()
         self.menu_sidebar.hide()
-        outer.addWidget(self.menu_sidebar)
+        self.journal_topbar = self.build_journal_topbar()
+        outer.addWidget(self.journal_topbar)
+        self.journal_topbar.hide()
+        content_row = QHBoxLayout()
+        content_row.setContentsMargins(0, 0, 0, 0)
+        content_row.setSpacing(0)
+        outer.addLayout(content_row, 1)
+        content_row.addWidget(self.menu_sidebar)
         self.scroll = QScrollArea()
         self.scroll.setWidgetResizable(True)
         self.scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        outer.addWidget(self.scroll, 1)
+        content_row.addWidget(self.scroll, 1)
         body = QWidget()
         body.setObjectName("body")
         self.scroll.setWidget(body)
@@ -178,8 +188,10 @@ class Window(QWidget):
         self.page_title = label("", "dashboardTitle", wrap=True)
         self.menu_header.addWidget(self.page_title, 1)
         self.home_connection = label("", "homeConnection")
-        self.menu_header.addWidget(self.home_connection, alignment=Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        self.topbar_status.addWidget(self.home_connection)
         menu.addLayout(self.menu_header)
+        self.journal_banner = JournalBanner(self.journal_action)
+        menu.addWidget(self.journal_banner)
         self.update_banner = QWidget()
         self.update_banner_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, self.update_banner)
         self.update_banner_layout.setContentsMargins(0, 0, 0, 0)
@@ -196,6 +208,11 @@ class Window(QWidget):
         self.dashboard.builds.clicked.connect(lambda: self.show_home_page("builds"))
         self.dashboard.voice.clicked.connect(self.test_connection_voice)
         self.match_history = MatchList(self.artwork, self.open_match_review)
+        self.champions_page = ChampionsPage(self.artwork, self.open_champion_history)
+        self.overlays_page = QWidget()
+        self.overlays_page.setMaximumWidth(740)
+        self.overlays_page_layout = QVBoxLayout(self.overlays_page)
+        self.overlays_page_layout.setContentsMargins(0, 0, 0, 0)
         self.build_page = QWidget()
         main_column = QVBoxLayout(self.build_page)
         main_column.setContentsMargins(0, 0, 0, 0)
@@ -211,6 +228,7 @@ class Window(QWidget):
         self.updates_page.restart.connect(self.close)
         self.updates_page.changed.connect(self.update_update_notice)
         self.home_views = {"overview": self.dashboard, "history": self.match_history, "builds": self.build_page,
+                           "champions": self.champions_page, "overlays": self.overlays_page,
                            "assistant": self.assistant_page,
                            "settings": self.settings_page.parentWidget(), "updates": self.updates_page}
         for key, view in self.home_views.items():
@@ -304,6 +322,9 @@ class Window(QWidget):
         self.notice_home.addWidget(self.notice)
 
         self.settings_panel = self.build_settings()
+        self.profile_rail.queue.currentIndexChanged.connect(self.sync_profile_queue)
+        self.dashboard.queue.currentIndexChanged.connect(self.sync_chart_queue)
+        self.dashboard.summary_period.currentIndexChanged.connect(self.refresh_profile_rail)
         self.settings_elsewhere = self.slot(layout)
         self.settings_elsewhere.addWidget(self.settings_panel)
         layout.addStretch()
@@ -320,6 +341,7 @@ class Window(QWidget):
             self.timer.timeout.connect(self.poll)
             self.timer.start(225)
         self.automation = AutomationServer(self)
+        QApplication.instance().focusChanged.connect(self.reveal_focused_control)
         for page, control in self.nav_buttons.items():
             self.automation.add(f"menu_{page}", HOME_PAGES[page], control, "button")
         for control, control_widget in (
@@ -334,6 +356,7 @@ class Window(QWidget):
             ("settings_advanced", self.settings_advanced),
             ("overlay_laboratory", self.overlays.laboratory_toggle),
             ("navigation_toggle", self.navigation_toggle),
+            ("journal_primary", self.journal_banner.action),
             ("preview_build", self.preview_button), ("open_latest_review", self.dashboard.matches.latest),
             ("open_match_history", self.dashboard.matches.history), ("show_more_matches", self.match_history.more),
             ("draft_stats_tab", self.draft_screen.stats_tab), ("draft_build_tab", self.draft_screen.build_tab),
@@ -359,6 +382,11 @@ class Window(QWidget):
         self.automation.add("other_build", "Другие сборки", self.extra_build_choice, "choice")
         self.automation.add("otp_build", "Мейнеры", self.otp_choice, "choice")
         self.automation.add("rank_history_queue", "Очередь графика ранга", self.dashboard.queue, "choice")
+        self.automation.add("profile_rank_queue", "Очередь ранга в профиле", self.profile_rail.queue, "choice")
+        self.automation.add("overview_period", "Период сводки игрока", self.dashboard.summary_period, "choice")
+        self.automation.add("history_filter_champion", "Фильтр истории: чемпион", self.match_history.filter_champion, "text")
+        self.automation.add("history_filter_result", "Фильтр истории: результат", self.match_history.filter_result, "choice")
+        self.automation.add("history_filter_queue", "Фильтр истории: очередь", self.match_history.filter_queue, "choice")
         self.automation.add("update_action", "Проверить или установить обновление", self.updates_page.action, "button")
         self.automation.add("update_github", "Все выпуски на GitHub", self.updates_page.github, "button")
         for key, widget, kind in (
@@ -376,6 +404,7 @@ class Window(QWidget):
             self.automation.add(f"assistant_{scope.lower() or 'common'}_{topic}", widget.accessibleName(), widget, "checkbox")
         for key, widget, kind in (
             ("main_scroll", self.scroll, "scroll"),
+            ("profile_scroll", self.menu_sidebar, "scroll"),
             ("open_update_offer", self.update_banner_button, "button"),
             ("assistant_volume", self.assistant_page.volume, "integer"),
             ("assistant_cs_target", self.assistant_page.cs, "number"),
@@ -441,22 +470,90 @@ class Window(QWidget):
         self.sidebar_brand = label("LoL Helper", "dashboardBrand")
         self.sidebar_identity.addWidget(self.sidebar_mark)
         self.sidebar_identity.addWidget(self.sidebar_brand, 1)
-        layout.addLayout(self.sidebar_identity)
-        layout.addSpacing(24)
+        self.profile_rail = ProfileRail(self.artwork)
+        layout.addWidget(self.profile_rail)
+        layout.addSpacing(12)
         self.nav_buttons = {}
         for key, title in HOME_PAGES.items():
-            control = button(title, lambda _checked=False, page=key: self.show_home_page(page), "dashboardNav")
+            control = button(title, lambda _checked=False, page=key: self.show_home_page(page),
+                             "journalNav" if key in PRIMARY_PAGES else "dashboardNav")
             control.setAccessibleName(title)
             control.setToolTip(title)
-            control.setIcon(navigation_icon(key))
+            control.setIcon(QIcon() if key in PRIMARY_PAGES else navigation_icon(key))
             control.setIconSize(QSize(22, 22))
             self.nav_buttons[key] = control
-            layout.addWidget(control)
+            if key not in PRIMARY_PAGES:
+                layout.addWidget(control)
         layout.addStretch()
         self.navigation_toggle = button("Свернуть меню", self.toggle_navigation, "tab")
         self.navigation_toggle.setAccessibleName("Свернуть меню навигации")
         layout.addWidget(self.navigation_toggle)
-        return sidebar
+        scroll = QScrollArea()
+        scroll.setObjectName("dashboardSidebar")
+        scroll.setAccessibleName("Профиль и дополнительные разделы")
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.Shape.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        scroll.setWidget(sidebar)
+        return scroll
+
+    def build_journal_topbar(self):
+        bar = QWidget()
+        bar.setObjectName("journalTopbar")
+        contents = self.topbar_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, bar)
+        contents.setContentsMargins(22, 13, 22, 13)
+        contents.setSpacing(22)
+        contents.addLayout(self.sidebar_identity)
+        navigation = QHBoxLayout()
+        navigation.setContentsMargins(0, 0, 0, 0)
+        navigation.setSpacing(8)
+        for key in PRIMARY_PAGES:
+            navigation.addWidget(self.nav_buttons[key])
+        contents.addLayout(navigation, 1)
+        self.topbar_status = QVBoxLayout()
+        self.topbar_status.setContentsMargins(0, 0, 0, 0)
+        contents.addLayout(self.topbar_status)
+        return bar
+
+    def sync_profile_queue(self):
+        index = self.dashboard.queue.findData(self.profile_rail.queue.currentData())
+        if index >= 0:
+            self.dashboard.queue.setCurrentIndex(index)
+
+    def reveal_focused_control(self, _previous, focused):
+        if focused is None or not focused.isVisibleTo(self):
+            return
+        for scroll in (self.menu_sidebar, self.scroll):
+            if scroll.widget().isAncestorOf(focused):
+                scroll.ensureWidgetVisible(focused)
+
+    def sync_chart_queue(self):
+        with QSignalBlocker(self.profile_rail.queue):
+            self.profile_rail.queue.setCurrentIndex(self.profile_rail.queue.findData(self.dashboard.queue.currentData()))
+        self.profile_rail.paint_rank()
+
+    def refresh_profile_rail(self):
+        profile = self.snapshot.get("homeProfile") or {}
+        summary = self.dashboard.summary_model(period="all")
+        self.profile_rail.populate(profile, summary if profile.get("historyAvailable") else None)
+
+    def open_champion_history(self, champion):
+        self.show_home_page("history")
+        self.match_history.set_champion_filter(champion)
+
+    def journal_action(self):
+        if self.home_page in {"overview", "champions"}:
+            self.show_home_page("history")
+        elif self.home_page == "history":
+            self.open_latest_review()
+        elif self.home_page == "overlays":
+            self.overlays.desktop_preview.setChecked(not self.overlays.desktop_preview.isChecked())
+
+    def place_overlay_preferences(self):
+        target = self.overlays_page_layout if self.home_active and self.home_page == "overlays" else self.settings_panel.layout()
+        if self.overlays.preferences.parentWidget() is not target.parentWidget():
+            target.insertWidget(0, self.overlays.preferences)
+        self.overlays.preferences.show()
 
     def toggle_navigation(self):
         self.settings.setValue("navigation/collapsed", not self.navigation_collapsed())
@@ -474,12 +571,12 @@ class Window(QWidget):
         self.navigation_toggle.setToolTip("Развернуть меню" if collapsed else "Свернуть меню")
         self.navigation_toggle.setAccessibleName("Развернуть меню навигации" if collapsed else "Свернуть меню навигации")
         for key, control in self.nav_buttons.items():
-            title = HOME_PAGES[key]
+            title = PRIMARY_PAGES.get(key, HOME_PAGES[key])
             if key == "updates" and self.updates_page.available:
                 title += " •"
-            if compact and key in {"assistant", "history"}:
+            if compact and key == "assistant":
                 title = title.replace(" ", "\n", 1)
-            control.setText("" if collapsed else title)
+            control.setText(title if key in PRIMARY_PAGES else "" if collapsed else title)
             control.setAccessibleDescription("Текущий раздел" if key == self.home_page else "Открыть раздел " + HOME_PAGES[key])
             current = key == self.home_page
             if control.property("current") != current:
@@ -532,6 +629,10 @@ class Window(QWidget):
         self.sidebar_layout.setContentsMargins(8 if collapsed else 12, 19, 8 if collapsed else 12, 15)
         self.body_layout.setContentsMargins(14 if self.width() < 900 else 22, 18, 14 if self.width() < 900 else 22, 14)
         self.paint_navigation()
+        self.topbar_layout.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 1000 else QBoxLayout.Direction.LeftToRight)
+        self.profile_rail.setVisible(not collapsed)
+        self.profile_rail.set_compact(compact_sidebar or self.height() < 850)
+        self.dashboard.set_profile_external(not collapsed)
         if self.sidebar_brand.property("compact") != compact_sidebar:
             self.sidebar_brand.setProperty("compact", compact_sidebar)
             self.sidebar_brand.style().unpolish(self.sidebar_brand)
@@ -561,10 +662,14 @@ class Window(QWidget):
             self.set_notice("")
             self.scroll.verticalScrollBar().setValue(0)
         self.page_title.setText(HOME_PAGES[page])
+        self.page_title.setVisible(page not in PRIMARY_PAGES)
         for name, view in self.home_views.items():
             view.setVisible(name == page)
         self.paint_navigation()
         self.update_home_status()
+        self.place_overlay_preferences()
+        profile = self.snapshot.get("homeProfile") or {}
+        self.journal_banner.configure(page, len(profile.get("matches", [])), bool(getattr(self, "latest_match", None)))
 
     def update_home_status(self):
         info = connection_view(self.snapshot)
@@ -574,8 +679,8 @@ class Window(QWidget):
             title = "Лобби Flex · ожидаем выбор чемпионов" if queue == 440 else "Лобби · ожидаем выбор чемпионов"
         self.home_connection.setText("Просмотр доступен без игры" if self.home_page == "builds" else title)
         self.home_connection.setWordWrap(True)
-        self.home_connection.setMinimumWidth(0 if self.menu_header.direction() == QBoxLayout.Direction.TopToBottom
-                                            else self.home_connection.fontMetrics().horizontalAdvance(self.home_connection.text()) + 26)
+        self.home_connection.setMinimumWidth(0)
+        self.home_connection.setMaximumWidth(300 if self.width() >= 1000 else self.width() - 44)
 
     def retry_connection(self):
         if self.export_job is not None or self.role_change_pending:
@@ -594,6 +699,7 @@ class Window(QWidget):
             return
         self.home_active = home
         self.menu_sidebar.setVisible(home)
+        self.journal_topbar.setVisible(home)
         self.menu_notice.parentWidget().setVisible(home and bool(self.notice.text()))
         self.settings_elsewhere.parentWidget().setVisible(not home and not self.draft_active)
         self.notice_home.parentWidget().setVisible(not home and not self.draft_active and bool(self.notice.text()))
@@ -603,7 +709,8 @@ class Window(QWidget):
             self.menu_notice.addWidget(self.notice)
             self.arrange_home()
             self.show_home_page(self.home_page)
-            controls = [*self.nav_buttons.values(), self.scroll, self.dashboard.queue, self.dashboard.matches.latest,
+            controls = [*self.nav_buttons.values(), self.profile_rail.queue, self.journal_banner.action,
+                        self.scroll, self.dashboard.queue, self.dashboard.summary_period, self.dashboard.matches.latest,
                         self.dashboard.matches.history, self.champion_input, self.role_input, self.preview_button,
                         *self.choice_widgets, self.build_source_button, self.site, self.save_button, self.site_button,
                         self.overlays.desktop_theme, self.overlays.desktop_scale, self.overlays.desktop_preview,
@@ -618,6 +725,7 @@ class Window(QWidget):
             if not self.draft_active:
                 self.build_elsewhere.addWidget(self.build_panel)
                 self.notice_home.addWidget(self.notice)
+            self.place_overlay_preferences()
         self.settings_panel.setVisible(not self.draft_active)
         self.notice.setVisible(bool(self.notice.text()))
 
@@ -1148,6 +1256,9 @@ class Window(QWidget):
                                            if not self.dashboard.retry.isEnabled() else "Повторно найти клиент и загрузить профиль.")
             self.match_history.populate(profile.get("matches", []), profile.get("historyAvailable", False),
                                         profile.get("historyHasMore", False))
+            self.champions_page.populate(profile.get("matches", []), profile.get("historyAvailable", False))
+            self.refresh_profile_rail()
+            self.journal_banner.configure(self.home_page, len(profile.get("matches", [])), bool(self.latest_match))
         options = self.preview_options if home else self.snapshot.get("buildOptions", {})
         draft_key = self.snapshot.get("draftKey")
         generation = self.snapshot.get("flowGeneration")

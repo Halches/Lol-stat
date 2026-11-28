@@ -10,6 +10,7 @@ from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath
 from PySide6.QtWidgets import QToolTip, QWidget
 
 from artwork import asset_path
+import palette
 
 
 MONTHS = ("Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
@@ -21,16 +22,16 @@ RANK_NAMES = {
 }
 TIERS = tuple(RANK_NAMES)
 DIVISIONS = ("IV", "III", "II", "I")
-ACCENT = QColor("#a996d0")
-GRID = QColor("#2e2a39")
-MUTED = QColor("#a8a0b4")
+ACCENT = QColor(palette.ACCENT)
+GRID = QColor(palette.LINE)
+MUTED = QColor(palette.MUTED)
 WEEKDAYS = ("Пн", "Вт", "Ср", "Чт", "Пт", "Сб", "Вс")
 ACTIVITY_SCALE = (
-    (0, "0", QColor("#2b2635")),
-    (1, "1", QColor("#4d3e64")),
-    (3, "2–3", QColor("#705789")),
-    (6, "4–6", QColor("#9a7fba")),
-    (float("inf"), "7+", QColor("#c4afe8")),
+    (0, "0", QColor("#23272d")),
+    (1, "1", QColor("#394751")),
+    (3, "2–3", QColor("#596e7c")),
+    (6, "4–6", QColor("#8299a8")),
+    (float("inf"), "7+", QColor("#b2c5d1")),
 )
 
 
@@ -134,8 +135,8 @@ class RankChart(Chart):
         area.lineTo(self.marks[0][0].x(), plot.bottom())
         area.closeSubpath()
         tint = QLinearGradient(plot.topLeft(), plot.bottomLeft())
-        tint.setColorAt(0, QColor(151, 124, 198, 98))
-        tint.setColorAt(1, QColor(151, 124, 198, 8))
+        tint.setColorAt(0, QColor(167, 200, 218, 98))
+        tint.setColorAt(1, QColor(167, 200, 218, 8))
         painter.fillPath(area, tint)
         painter.setPen(QPen(ACCENT, 2.2))
         painter.drawPath(line)
@@ -209,7 +210,7 @@ class MonthChart(Chart):
             count = self.day_count(day)
             painter.setBrush(self.color(count))
             if day == self.month["today"] or self.hasFocus() and day == self.selected_day:
-                painter.setPen(QPen(QColor("#d8c5ee"), 1.5))
+                painter.setPen(QPen(QColor("#d7e2e9"), 1.5))
             elif count is None:
                 painter.setPen(QPen(GRID))
             else:
@@ -234,7 +235,7 @@ class MonthChart(Chart):
     @staticmethod
     def color(count):
         if count is None:
-            return QColor("#18171f")
+            return QColor(palette.BG)
         return next(color for maximum, _, color in ACTIVITY_SCALE if count <= maximum)
 
     def day_count(self, day):

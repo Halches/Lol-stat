@@ -20,6 +20,7 @@ else:
 from overlay_samples import SampleCard, ScoreboardDecoration
 from overlay_tab import TabFrameFinder
 from overlay_themes import DEFAULT_THEME, MAX_SCALE, MIN_SCALE, THEMES, ThemePanel, asset_folder
+from palette import FG, LINE_STRONG
 from widgets import icon_label, label, panel
 
 
@@ -560,10 +561,10 @@ class OverlayControls(QObject):
             self.desktop_theme.setCurrentIndex(self.desktop_theme.findData(self.theme_id))
         for slider in (self.desktop_scale, self.game_scale):
             slider.setStyleSheet(f"""
-                QSlider::groove:horizontal {{ height: 4px; background: #43384f; border-radius: 2px; }}
+                QSlider::groove:horizontal {{ height: 4px; background: {LINE_STRONG}; border-radius: 2px; }}
                 QSlider::sub-page:horizontal {{ background: {theme.shadow}; border-radius: 2px; }}
                 QSlider::handle:horizontal {{
-                    width: 13px; margin: -5px 0; border: 1px solid #fcf8ff;
+                    width: 13px; margin: -5px 0; border: 1px solid {FG};
                     border-radius: 7px; background: {theme.light};
                 }}
             """)

@@ -39,7 +39,7 @@ def schema():
         "endpoint": SOCKET_NAME,
         "instanceEndpointPattern": f"{SOCKET_NAME}-pid-<processId>",
         "capabilities": {"automaticControls": True, "typedInputs": True, "backgroundOperations": True,
-                         "models": ["connection", "navigation", "profile", "history", "draft", "build", "updates", "overlays", "assistant"]},
+                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "draft", "build", "updates", "overlays", "assistant"]},
         "transport": "Qt local socket, one UTF-8 JSON request and response per connection, each terminated by LF",
         "methods": {
             "describe": {"request": {"method": "describe"}, "result": "Protocol and live control catalog"},
@@ -232,13 +232,29 @@ class AutomationServer(QObject):
                     "automatic": not self.window.settings.contains("navigation/collapsed")}
         if name == "profile":
             return {key: value for key, value in profile.items() if key != "matches"}
+        if name == "summary":
+            from home import summarize_matches
+            return summarize_matches(profile.get("matches", []), self.window.dashboard.summary_period.currentData(),
+                                     available=profile.get("historyAvailable", False), has_more=profile.get("historyHasMore", False))
+        if name == "champions":
+            from journal_pages import champion_rows
+            matches = profile.get("matches", [])
+            return {"champions": champion_rows(matches), "loaded": len(matches),
+                    "available": profile.get("historyAvailable", False), "hasMore": profile.get("historyHasMore", False)}
         if name == "history":
             offset = numeric(request.get("offset", 0), integer=True)
             limit = numeric(request.get("limit", 20), integer=True)
             if offset < 0 or not 1 <= limit <= 100:
                 raise UIError("invalid_value", "History requires offset>=0 and limit in 1..100.")
             matches = profile.get("matches", [])
+            from home import filter_matches
+            filters = dict(self.window.match_history.filter_state())
+            filtered = filter_matches(matches, filters["champion"], filters["result"], filters["queue"])
+            filters.update(loaded=len(matches), matched=len(filtered), shown=min(filters["shown"], len(filtered)),
+                           hasMore=profile.get("historyHasMore", False), incomplete=profile.get("historyHasMore", False),
+                           available=profile.get("historyAvailable", False))
             return {"matches": matches[offset:offset + limit], "loaded": len(matches), "offset": offset,
+                    "filters": filters, "filteredMatches": filtered[offset:offset + limit],
                     "hasMore": profile.get("historyHasMore", False), "available": profile.get("historyAvailable", False)}
         if name == "draft":
             return self.window.snapshot.get("draft")
@@ -269,7 +285,7 @@ class AutomationServer(QObject):
                     "laboratoryExpanded": bool(getattr(overlays, "laboratory_toggle", None)
                                                and overlays.laboratory_toggle.isChecked()),
                     "positions": {key: card.position for key, card in getattr(overlays, "cards", {}).items()}}
-        raise UIError("unknown_model", "Use connection, navigation, profile, history, draft, build, updates or overlays.")
+        raise UIError("unknown_model", "Use connection, navigation, profile, history, summary, champions, draft, build, updates, assistant or overlays.")
 
     def window_action(self, request):
         key = request.get("window", "main")

@@ -1,6 +1,7 @@
 """Small native line icons for navigation, readable in the compact rail."""
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QColor, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from palette import ACCENT
 
 
 def navigation_icon(page):
@@ -8,7 +9,7 @@ def navigation_icon(page):
     image.fill(Qt.GlobalColor.transparent)
     painter = QPainter(image)
     painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-    painter.setPen(QPen(QColor("#c5b6db"), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
+    painter.setPen(QPen(QColor(ACCENT), 1.7, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap,
                         Qt.PenJoinStyle.RoundJoin))
     lines = {
         "overview": [(3, 11), (12, 3), (21, 11), (19, 11), (19, 21), (14, 21), (14, 14), (10, 14), (10, 21), (5, 21), (5, 11)],

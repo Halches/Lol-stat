@@ -5,8 +5,9 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QWidget
+import palette
 
 
 @dataclass(frozen=True)
@@ -20,20 +21,20 @@ class Theme:
 
 
 THEMES = {
-    "circuit": Theme("Неоновая сетка", "#140e1c", "#d968ed", "#ffba69", ("circuit",), True),
-    "void": Theme("Бездна", "#110e1b", "#be9aff", "#7650cc", ("void",), True),
-    "crystal": Theme("Аметист", "#19112a", "#d2a1ff", "#844bdb", ("crystal",), True),
-    "hex": Theme("Гексагон", "#0d1425", "#82bcff", "#a66ce8", ("hex",), True),
-    "mist": Theme("Лиловый дым", "#1b1125", "#d9afff", "#a568d1", ("mist",)),
-    "carmine": Theme("Кармин", "#21121d", "#ff99bd", "#c24a7f", ("carmine",)),
-    "hex_crystal": Theme("Аметист × Гексагон", "#121327", "#c4a2ff", "#6ca7ff", ("hex", "crystal"), True),
-    "void_carmine": Theme("Бездна × Кармин", "#1b1022", "#ef9cdb", "#8964e2", ("void", "carmine"), True),
+    "circuit": Theme("Неоновая сетка", palette.PANEL, palette.ACCENT, "#617a89", ("circuit",), True),
+    "void": Theme("Бездна", palette.BG, "#bac6cf", "#4d5965", ("void",), True),
+    "crystal": Theme("Аметист", palette.PANEL, palette.ACCENT, "#607887", ("crystal",), True),
+    "hex": Theme("Гексагон", palette.PANEL, "#a0bdcd", "#4a6271", ("hex",), True),
+    "mist": Theme("Лиловый дым", palette.RAISED, "#b2bcc5", "#66717c", ("mist",)),
+    "carmine": Theme("Кармин", palette.PANEL, "#bfc4ca", "#6b747e", ("carmine",)),
+    "hex_crystal": Theme("Аметист × Гексагон", palette.PANEL, "#b0c5d1", "#5b7687", ("hex", "crystal"), True),
+    "void_carmine": Theme("Бездна × Кармин", palette.BG, "#b9c3cb", "#5a6672", ("void", "carmine"), True),
 }
 DEFAULT_THEME = "crystal"
-FOREGROUND = QColor("#fcf8ff")
-MUTED = QColor("#d4ccdf")
-GOOD = QColor("#8bf5b9")
-BAD = QColor("#ff9ca9")
+FOREGROUND = QColor(palette.FG)
+MUTED = QColor(palette.MUTED)
+GOOD = QColor(palette.GOOD)
+BAD = QColor(palette.BAD)
 GOLD = QColor("#ffda86")
 MIN_SCALE, MAX_SCALE = 80, 140
 
@@ -58,7 +59,9 @@ def alpha(color, opacity):
 
 @lru_cache(maxsize=len(THEMES))
 def texture(name):
-    return QPixmap(str(asset_folder("overlay-themes") / f"{name}.jpg"))
+    # Decorative skins share the graphite palette; game artwork stays untouched.
+    image = QImage(str(asset_folder("overlay-themes") / f"{name}.jpg"))
+    return QPixmap.fromImage(image.convertToFormat(QImage.Format.Format_Grayscale8))
 
 
 def cover(painter, rect, pixmap, opacity):
@@ -94,7 +97,7 @@ def draw_panel(painter, rect, theme):
         shape.addRoundedRect(inside, corner, corner)
     fill = QLinearGradient(inside.topLeft(), inside.bottomRight())
     fill.setColorAt(0, alpha(theme.base, 224))
-    fill.setColorAt(1, alpha("#080912", 212))
+    fill.setColorAt(1, alpha(palette.BG, 212))
     painter.fillPath(shape, fill)
     painter.setClipPath(shape)
     for index, name in enumerate(theme.textures):

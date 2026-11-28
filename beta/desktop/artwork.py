@@ -11,6 +11,7 @@ from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QWidget
+from palette import BG, LINE_STRONG, RAISED
 
 
 IMAGE_RETRY_SECONDS = 15
@@ -124,8 +125,8 @@ class DraftHero(QWidget):
         contour.addRoundedRect(bounds, 15, 15)
         painter.setClipPath(contour)
         background = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
-        background.setColorAt(0, QColor("#211b34"))
-        background.setColorAt(1, QColor("#151522"))
+        background.setColorAt(0, QColor(RAISED))
+        background.setColorAt(1, QColor(BG))
         painter.fillRect(bounds, background)
 
         if not self.art.isNull():
@@ -136,12 +137,12 @@ class DraftHero(QWidget):
                             (self.art.height() - height) * 0.34, width, height)
             painter.drawPixmap(target, self.art, source)
             fade = QLinearGradient(bounds.left(), 0, bounds.right(), 0)
-            fade.setColorAt(0, QColor("#211b34"))
-            fade.setColorAt(0.31, QColor("#211b34"))
-            fade.setColorAt(0.58, QColor(25, 21, 38, 217))
-            fade.setColorAt(1, QColor(16, 14, 28, 42))
+            fade.setColorAt(0, QColor(RAISED))
+            fade.setColorAt(0.31, QColor(RAISED))
+            fade.setColorAt(0.58, QColor(23, 25, 29, 217))
+            fade.setColorAt(1, QColor(12, 13, 17, 42))
             painter.fillRect(bounds, fade)
 
         painter.setClipping(False)
-        painter.setPen(QPen(QColor("#4b3c66")))
+        painter.setPen(QPen(QColor(LINE_STRONG)))
         painter.drawPath(contour)
