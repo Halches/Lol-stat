@@ -39,7 +39,7 @@ def schema():
         "endpoint": SOCKET_NAME,
         "instanceEndpointPattern": f"{SOCKET_NAME}-pid-<processId>",
         "capabilities": {"automaticControls": True, "typedInputs": True, "backgroundOperations": True,
-                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "draft", "build", "updates", "overlays", "assistant"]},
+                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "draft", "build", "tasks", "recommendations", "updates", "overlays", "assistant"]},
         "transport": "Qt local socket, one UTF-8 JSON request and response per connection, each terminated by LF",
         "methods": {
             "describe": {"request": {"method": "describe"}, "result": "Protocol and live control catalog"},
@@ -179,6 +179,8 @@ class AutomationServer(QObject):
             "connection": self.read_model({"model": "connection"}),
             "draftTab": self.window.draft_screen.tab if self.window.draft_active else None,
             "importInProgress": self.window.export_job is not None,
+            "tasks": self.read_model({'model': 'tasks'}),
+            "recommendations": self.read_model({'model': 'recommendations'}),
             "overlayVisible": self.window.overlays.visible(),
             "controls": controls,
             "windows": self.registry.windows(),
@@ -270,6 +272,11 @@ class AutomationServer(QObject):
                                 for key, text in PHRASES.items() if key != "sample"}}
         if name == "build":
             return getattr(self.window, "shown_build", None)
+        if name == 'tasks':
+            from desktop.task_queue import shared_queue_state
+            return shared_queue_state()
+        if name == 'recommendations':
+            return self.window.companion.recommendation_state()
         if name == "updates":
             page = self.window.updates_page
             return {"installed": page.version, "status": page.status.text(),
@@ -285,7 +292,7 @@ class AutomationServer(QObject):
                     "laboratoryExpanded": bool(getattr(overlays, "laboratory_toggle", None)
                                                and overlays.laboratory_toggle.isChecked()),
                     "positions": {key: card.position for key, card in getattr(overlays, "cards", {}).items()}}
-        raise UIError("unknown_model", "Use connection, navigation, profile, history, summary, champions, draft, build, updates, assistant or overlays.")
+        raise UIError("unknown_model", "Use connection, navigation, profile, history, summary, champions, draft, build, tasks, recommendations, updates, assistant or overlays.")
 
     def window_action(self, request):
         key = request.get("window", "main")

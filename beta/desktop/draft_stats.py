@@ -1,11 +1,11 @@
 """Aggregate damage and draft options for champions visible in champion select."""
 
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
 from math import isfinite
 from types import SimpleNamespace
 
 import core
+from desktop.task_queue import QueueExecutor
 
 
 LANE_ROLES = {lane: role for role, lane in core.LOLA_LANE.items()}
@@ -78,7 +78,7 @@ class DraftStats:
     def __init__(self, fetch_build, fetch_json):
         self.fetch_build = fetch_build
         self.fetch_json = fetch_json
-        self.executor = ThreadPoolExecutor(max_workers=4)
+        self.executor = QueueExecutor(max_workers=4, priority=50)
         self.jobs = {}
         self.cache = OrderedDict()
 

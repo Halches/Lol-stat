@@ -1,5 +1,4 @@
 """Read the queued shop item from the standard bottom HUD, without game writes."""
-from concurrent.futures import ThreadPoolExecutor
 import io
 import json
 import os
@@ -7,6 +6,8 @@ from pathlib import Path
 import re
 from time import monotonic
 from urllib.request import Request, urlopen
+
+from desktop.task_queue import QueueExecutor
 
 
 def load_templates(version, item_ids, cache=None):
@@ -135,7 +136,7 @@ def capture_item(rect, templates):
 
 class QuickBuyReader:
     def __init__(self):
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="quick-buy")
+        self.executor = QueueExecutor(max_workers=1, priority=60)
         self.job = None
         self.templates = None
         self.version = None

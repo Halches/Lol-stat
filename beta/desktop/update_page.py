@@ -1,5 +1,4 @@
 """Update status, background checks, downloads and the last three release notes."""
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict
 import json
 import sys
@@ -9,6 +8,7 @@ from PySide6.QtGui import QDesktopServices
 from PySide6.QtCore import QUrl
 from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 
+from desktop.task_queue import QueueExecutor
 from . import update_service as service
 from .widgets import button, label, panel
 
@@ -29,7 +29,7 @@ class UpdatePage(QWidget):
         self.job = None
         self.operation = None
         self.closed = False
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="app-updates")
+        self.executor = QueueExecutor(max_workers=1, priority=70)
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(14)

@@ -1,7 +1,7 @@
 """Read-only live cards. No demonstration values are used in a match."""
-from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 from PySide6.QtCore import QObject, Signal, QTimer
+from desktop.task_queue import QueueExecutor
 from .voice_assistant import read_live
 from .voice_rules import Catalog, game_snapshot
 from .quick_buy import QuickBuyReader, remaining_price
@@ -74,7 +74,7 @@ class LiveFeed(QObject):
     def __init__(self, companion, parent=None):
         super().__init__(parent)
         self.companion = companion
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="overlay-live")
+        self.executor = QueueExecutor(max_workers=1, priority=5)
         self.job = None
         self.closed = False
         self.contents = {}

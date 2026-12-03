@@ -1,5 +1,4 @@
 """Qt integration and an independent settings page for prerecorded advice."""
-from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 
 from PySide6.QtCore import QObject, QSignalBlocker, QTimer, Qt, Signal
@@ -7,6 +6,7 @@ from PySide6.QtGui import QIcon
 from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QComboBox, QDoubleSpinBox, QHBoxLayout, QSizePolicy, QSpinBox, QVBoxLayout, QWidget
 
 import lcu
+from desktop.task_queue import QueueExecutor
 from .voice_audio import ClipPlayer, VoicePack
 from .voice_catalog import PHRASES, ROLES, TOPICS, asset_root, setting_key
 from .voice_rules import VoiceRules
@@ -27,7 +27,7 @@ class Assistant(QObject):
         self.settings, self.companion = settings, companion
         self.pack = pack or VoicePack()
         self.player = player or ClipPlayer(on_error=self.failed.emit, on_play=self.played.emit)
-        self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="voice-live-data")
+        self.executor = QueueExecutor(max_workers=1, priority=10)
         self.job = None
         self.revision = 0
         self.session = None

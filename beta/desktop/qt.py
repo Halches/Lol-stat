@@ -1,6 +1,5 @@
 """Windows shell for the beta companion."""
 import sys
-from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 from urllib.parse import urlsplit
 
@@ -19,6 +18,7 @@ from home import Dashboard, MatchList, logo_path, set_portrait
 from theme import STYLE
 from widgets import button, icon_label, label, panel
 from worker import Companion, DDRAGON, DRAFT_PHASES, HOME_PHASES, PLAYING, ROLES, SOURCE_ERRORS
+from desktop.task_queue import QueueExecutor, shutdown_shared_queue
 from desktop.voice_assistant import Assistant, AssistantPage
 from desktop.update_page import UpdatePage
 from desktop.update_service import apply_update, confirm_startup, last_update_error
@@ -76,8 +76,8 @@ class Window(QWidget):
         self.resize(1570, 940)
         self.setWindowIcon(QIcon(str(logo_path())))
         self.companion = Companion()
-        self.executor = ThreadPoolExecutor(max_workers=1)
-        self.preview_executor = ThreadPoolExecutor(max_workers=1)
+        self.executor = QueueExecutor(max_workers=1, priority=5)
+        self.preview_executor = QueueExecutor(max_workers=1, priority=60)
         self.settings = QSettings("LoL Helper", "Closed Beta")
         self.assistant = Assistant(self.settings, self.companion, self,
                                    running="--probe" not in sys.argv and "--smoke" not in sys.argv)
@@ -1153,8 +1153,8 @@ class Window(QWidget):
         draft_key = self.snapshot.get("draftKey")
         draft_id = draft_key[3] if draft_key else None
         self.set_notice("Импортируем…", draft_key=draft_key)
-        self.export_job = self.executor.submit(
-            self.companion.export, draft_key, self.choice, spells_only,
+        self.export_job = self.executor.submit_priority(
+            0, self.companion.export, draft_key, self.choice, spells_only,
             revision=(self.shown_build or {}).get("revision", ""),
         )
         self.paint_snapshot()
@@ -1283,7 +1283,8 @@ class Window(QWidget):
             self.match_build = build = self.draft_build
         self.stage.setText(PHASE_LABELS.get(phase, "ЛОББИ"))
         if build:
-            context = f"{build['role']}  ·  Патч {build['patch']}  ·  {build['source']}"
+            patch = build.get('patch') or 'не подтверждён'
+            context = f"{build['role']}  ·  Патч {patch}  ·  {build['source']}"
             self.headline.setText(build["champion"])
             self.status.setText(context)
             if home:
@@ -1334,6 +1335,10 @@ class Window(QWidget):
         self.stats.setToolTip((build or {}).get("source", ""))
         self.stats.setVisible(bool(stats))
         spells = build.get("spellNames", []) if build else []
+        compatibility = (build or {}).get('compatibility') or {}
+        checked_parts = compatibility.get('parts') or {}
+        can_apply_loadout = any(checked_parts.get(part, {'ok': True})['ok'] for part in ('runes', 'items'))
+        can_apply_spells = checked_parts.get('spells', {'ok': True})['ok']
         can_import = bool(self.snapshot.get("locked")) and self.export_job is None and not self.role_change_pending
         for key, button in self.choices.items():
             button.setChecked(choice == key)
@@ -1341,18 +1346,24 @@ class Window(QWidget):
             button.setEnabled(self.export_job is None and not self.role_change_pending)
             button.setToolTip((options.get(key) or {}).get("source", ""))
         self.import_button.setVisible(phase == "draft")
-        self.import_button.setEnabled(can_import)
-        can_import_runes = (build or {}).get("canImportRunes", True)
-        self.import_button.setText("Импортировать руны и предметы" if can_import_runes else "Импортировать предметы")
+        self.import_button.setEnabled(can_import and can_apply_loadout)
+        can_import_runes = (build or {}).get("canImportRunes", True) and checked_parts.get('runes', {'ok': True})['ok']
+        can_import_items = (build or {}).get('canImportItems', True) and checked_parts.get('items', {'ok': True})['ok']
+        self.import_button.setText('Импортировать руны и предметы' if can_import_runes and can_import_items else
+                                   'Импортировать руны' if can_import_runes else 'Импортировать предметы')
         lock_hint = "Зафиксируйте чемпиона в клиенте LoL, чтобы применить сборку."
         awaiting_lock = phase == "draft" and not self.snapshot.get("locked") and not self.snapshot.get("draftInterrupted")
-        self.import_hint.setText(lock_hint if awaiting_lock else "")
-        self.import_hint.setVisible(awaiting_lock)
+        explanations = [*compatibility.get('errors', []), *compatibility.get('warnings', [])]
+        if (build or {}).get('riotFallback'):
+            explanations.insert(0, 'Резерв Riot: руны и подтверждённые заклинания. Рекомендаций предметов нет.')
+        hint = lock_hint if awaiting_lock else ' '.join(dict.fromkeys(explanations))
+        self.import_hint.setText(hint)
+        self.import_hint.setVisible(bool(hint))
         self.import_button.setToolTip(lock_hint if awaiting_lock else (
             "" if can_import_runes else "В истории матча нет осколков для импорта рун."))
         self.spell_button.setToolTip(lock_hint if awaiting_lock else "")
         self.spell_button.setVisible(phase == "draft" and bool(spells))
-        self.spell_button.setEnabled(can_import)
+        self.spell_button.setEnabled(can_import and can_apply_spells)
 
     def open_pending_review(self):
         match_id = self.snapshot.get("matchId")
@@ -1430,6 +1441,7 @@ class Window(QWidget):
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.preview_executor.shutdown(wait=False, cancel_futures=True)
         self.companion.close()
+        shutdown_shared_queue(wait=False)
         super().closeEvent(event)
 
 

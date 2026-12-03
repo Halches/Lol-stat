@@ -7,7 +7,7 @@ import re
 import sys
 import time
 from collections import OrderedDict
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError
 from copy import copy
 from ctypes import wintypes
 from hashlib import sha256
@@ -22,6 +22,9 @@ if not getattr(sys, "frozen", False):
 import core
 import lcu
 import rune_catalog
+from desktop.task_queue import QueueExecutor
+from desktop.build_compatibility import check_build
+from desktop.riot_recommendations import from_pages
 
 if __package__:
     from .draft_analysis import DraftProfiles, team_capabilities
@@ -108,6 +111,7 @@ def load_build(catalog, champion, role, cid):
             "champion": catalog["names"].get(champion, champion), "role": core.ROLE_RU[role],
             "championKey": champion, "assetVersion": catalog["patch"],
             "patch": version, "source": "Lolalytics · EUW · Изумруд+",
+            "mapId": 11, "queueId": 420,
             "sample": build["n_core"], "winRate": build["wr_core"],
             "items": items,
             "runes": build["perks"], "shards": build["shards"],
@@ -117,6 +121,12 @@ def load_build(catalog, champion, role, cid):
     if unusual := uncommon_build(catalog, champion, role, raw, parsed):
         builds["unusual"] = unusual
     return builds
+
+
+def load_riot_build(catalog, client, champion, role, cid):
+    version = client.game_version()
+    return from_pages(client.recommended_pages(cid, role, 11), catalog, champion, role, cid,
+                      patch=version, map_id=11)
 
 
 def draft_roster(session, catalog):
@@ -268,10 +278,15 @@ class Companion:
         self.voice_context = {}
         self.voice_current_read = False
         self.catalog = read_catalog()
-        self.executor = ThreadPoolExecutor(max_workers=2)
-        self.locked_executor = ThreadPoolExecutor(max_workers=2)
-        self.context_executor = ThreadPoolExecutor(max_workers=1)
-        self.special_executor = ThreadPoolExecutor(max_workers=2)
+        self.executor = QueueExecutor(max_workers=2, priority=40)
+        self.locked_executor = QueueExecutor(max_workers=2, priority=1)
+        self.context_executor = QueueExecutor(max_workers=1, priority=30)
+        self.special_executor = QueueExecutor(max_workers=2, priority=50)
+        self.riot_executor = QueueExecutor(max_workers=1, priority=5)
+        self.riot_job = self.riot_context = self.riot_build = None
+        self.riot_retry_at = 0
+        self.riot_state = 'idle'
+        self.closed = False
         self.card_stats = DraftStats(read_build_response, get_json)
         self.draft_profiles = DraftProfiles()
         self.build_key = None
@@ -432,7 +447,10 @@ class Companion:
             requested, job = self.history_job
             self.history_job = None
             if requested == connection:
-                profile = job.result()
+                try:
+                    profile = job.result()
+                except (CancelledError, *SOURCE_ERRORS):
+                    profile = None
                 self.history_failed = profile is None
                 if profile is not None:
                     self.apply_home_profile(profile)
@@ -507,12 +525,43 @@ class Companion:
             return None
 
     def close(self):
+        self.closed = True
         self.card_stats.close()
         self.draft_profiles.clear()
         self.context_executor.shutdown(wait=False, cancel_futures=True)
         self.special_executor.shutdown(wait=False, cancel_futures=True)
         self.locked_executor.shutdown(wait=False, cancel_futures=True)
         self.executor.shutdown(wait=False, cancel_futures=True)
+        self.riot_executor.shutdown(wait=False, cancel_futures=True)
+
+    def update_riot_build(self, key, now, *, fetch=True):
+        context = (key, self.catalog.get('patch'), self.lcu.port, self.lcu.token)
+        if context != self.riot_context:
+            if self.riot_job:
+                self.riot_job[1].cancel()
+            self.riot_job = self.riot_build = None
+            self.riot_context, self.riot_retry_at = context, 0
+            self.riot_state = 'idle'
+        if self.riot_job and self.riot_job[1].done():
+            requested, job = self.riot_job
+            self.riot_job = None
+            if requested == context:
+                try:
+                    self.riot_build = job.result() or None
+                except (CancelledError, *SOURCE_ERRORS):
+                    self.riot_build = None
+                self.riot_state = 'ready' if self.riot_build else 'unavailable'
+                self.riot_retry_at = now + (300 if self.riot_build else 30)
+        if fetch and not self.closed and self.riot_job is None and now >= self.riot_retry_at:
+            self.riot_state = 'loading'
+            self.riot_job = context, self.riot_executor.submit(load_riot_build, self.catalog, copy(self.lcu), *key[:3])
+
+    def recommendation_state(self):
+        build = next(iter((self.riot_build or {}).values()), {})
+        return {'state': self.riot_state,
+                'active': bool(not self.build and self.riot_build),
+                'source': 'Riot', 'availableParts': (['runes'] + (['spells'] if build.get('spellNames') else []))
+                if build else []}
 
     def update_special_builds(self, key, roster, now, *, fetch=True):
         champion, role, cid, _ = key
@@ -549,6 +598,11 @@ class Companion:
         self.build = self.build_key = self.build_roster = self.build_patch = None
         self.build_locked = False
         self.special_builds = {}
+        if self.riot_job:
+            self.riot_job[1].cancel()
+        self.riot_job = self.riot_context = self.riot_build = None
+        self.riot_retry_at = 0
+        self.riot_state = 'idle'
 
     def paused_draft(self, now, draft_id=None):
         if (self.lcu.port and self.status.get("phase") in DRAFT_PHASES and now - self.draft_seen <= 5
@@ -565,7 +619,7 @@ class Companion:
                 self.retry_at = now + 30
                 try:
                     self.build = job.result()
-                except SOURCE_ERRORS:
+                except (CancelledError, *SOURCE_ERRORS):
                     self.build = None
 
     def apply_draft_roles(self, roster, draft_id, role_change):
@@ -718,10 +772,11 @@ class Companion:
             executor = self.locked_executor if locked else self.executor
             self.build_job = key, executor.submit(load_build, self.catalog, *key[:3])
         self.update_special_builds(key, roster, now)
+        self.update_riot_build(key, now)
         options = self.visible_builds()
         if options:
             phase = "draft"
-        elif self.build_job or self.special_job:
+        elif self.build_job or self.special_job or self.riot_job:
             phase = "loading"
         else:
             phase = "no_build"
@@ -746,6 +801,7 @@ class Companion:
                       and ((type(match_id) is int and match_id == self.game) or tracked_game))
         if same_match:
             self.finish_build(now)
+            self.update_riot_build(self.build_key, now, fetch=False)
             if self.build_roster is not None and self.build_patch == self.catalog.get("patch"):
                 self.update_special_builds(self.build_key, self.build_roster, now, fetch=False)
         options = self.visible_builds() if same_match else {}
@@ -755,10 +811,16 @@ class Companion:
                 "postGameReady": phase in {"PreEndOfGame", "EndOfGame"}}
 
     def available_builds(self):
-        return {**(self.build or {}), **self.special_builds}
+        return {**(self.build or self.riot_build or {}), **self.special_builds}
 
     def visible_builds(self):
-        return public_builds(self.available_builds(), revisions=True)
+        builds = self.available_builds()
+        visible = public_builds(builds, revisions=True)
+        if self.build_key:
+            champion, role = self.build_key[:2]
+            for key, build in builds.items():
+                visible[key]['compatibility'] = check_build(self.catalog, build, champion=champion, role=role)
+        return visible
 
     def export(self, supplied, choice=None, spells_only=False, *, revision=None):
         builds = self.available_builds()
@@ -777,6 +839,8 @@ class Companion:
                 or str(self.lcu.region()).upper() not in {"EUW", "EUW1"}):
             return {"results": ["Драфт Solo/Duo EUW завершён."]}
         key = self.build_key
+        catalog = self.catalog
+        selected_revision = build_revision(build)
         connection = self.lcu.port, self.lcu.token
         if self.flow_connection is not None and connection != self.flow_connection:
             return {"results": ["Подключение к клиенту LoL изменилось. Проверьте текущий драфт."]}
@@ -809,6 +873,11 @@ class Companion:
             return draft, target[1]
 
         def confirmed_draft():
+            available = self.available_builds()
+            selected = available.get(choice) if choice is not None else next(iter(available.values()), None)
+            if (self.closed or self.catalog is not catalog or self.build_key != key
+                    or selected is not build or build_revision(build) != selected_revision):
+                return None
             draft, locked = pick(self.query_session())
             return draft if locked else None
 
@@ -817,31 +886,45 @@ class Companion:
             return {"results": ["Не удалось подтвердить исходный драфт. Проверьте клиент LoL."]}
         if not locked:
             return {"results": ["Сначала зафиксируйте этого чемпиона."]}
+        parts = ('spells',) if spells_only else ('runes', 'items')
+        compatibility = check_build(catalog, build, champion=key[0], role=key[1], parts=parts)
+        def denied(part):
+            title = {'runes': 'Руны', 'items': 'Предметы', 'spells': 'Заклинания'}[part]
+            return title + ': ' + ' '.join(compatibility['parts'][part]['errors'])
         if spells_only:
+            if not compatibility['parts']['spells']['ok']:
+                return {'results': [denied('spells')], 'compatibility': compatibility}
             if not build["spellNames"]:
                 return {"results": ["Источнику не удалось подтвердить пару заклинаний."]}
             try:
                 applied = self.lcu.set_spells(*build["spells"], draft_session=confirmed_draft)
             except SOURCE_ERRORS:
                 applied = False
-            return {"results": ["Заклинания применены" if applied else "Заклинания не применены"]}
-        variant = build["variant"]
+            return {"results": ["Заклинания применены" if applied else "Заклинания не применены"],
+                    'compatibility': compatibility}
+        variant = build.get("variant") or {}
         results = []
-        if build.get("canImportRunes", True):
+        if not compatibility['parts']['runes']['ok']:
+            results.append(denied('runes'))
+        elif build.get("canImportRunes", True):
             try:
                 runes = self.lcu.set_runes(key[0], variant["prim"], variant["sec"], variant["perks"],
                                           variant["shards"], draft_session=confirmed_draft)
             except SOURCE_ERRORS:
                 runes = False
             results.append("Руны применены" if runes else "Руны не применены")
+        if not compatibility['parts']['items']['ok']:
+            results.append(denied('items'))
+            return {'results': results, 'compatibility': compatibility}
         if not confirmed_draft():
-            return {"results": [*results, "Подтверждение драфта потеряно. Набор предметов не добавлен."]}
+            return {"results": [*results, "Подтверждение драфта потеряно. Набор предметов не добавлен."],
+                    'compatibility': compatibility}
         try:
             items = self.lcu.set_items(None, key[2], build["sets"], None, 11, draft_session=confirmed_draft)
         except SOURCE_ERRORS:
             items = False
         results.append("Набор предметов добавлен" if items else "Набор предметов не добавлен")
-        return {"results": results}
+        return {"results": results, 'compatibility': compatibility}
 
 
 def build_revision(build):

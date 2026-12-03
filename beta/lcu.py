@@ -225,6 +225,26 @@ class LCU:
     def champ_select(self):
         return self.call('/lol-champ-select/v1/session')
 
+    def recommended_pages(self, champion_id, role, map_id=11):
+        """Читает рекомендованные страницы для указанного чемпиона, позиции и карты."""
+        if type(champion_id) is not int or champion_id <= 0 or type(map_id) is not int:
+            return []
+        if map_id == 11 and role in ('TOP', 'JUNGLE', 'MIDDLE', 'BOTTOM', 'UTILITY'):
+            position = role
+        elif map_id == 12 and role == 'ARAM':
+            position = 'NONE'
+        else:
+            return []
+        pages = self.call(f'/lol-perks/v1/recommended-pages/champion/{champion_id}/position/{position}/map/{map_id}')
+        return pages if isinstance(pages, list) else []
+
+    def game_version(self):
+        """Возвращает патч установленной игры, если клиент сообщил версию."""
+        value = self.call('/lol-patch/v1/game-version')
+        if isinstance(value, str) and re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)*', value):
+            return '.'.join(value.split('.')[:2])
+        return None
+
     def set_spells(self, a, b, *, expected_pick=None, draft_session=None):
         """Заклинания призывателя в драфте. Скачок остаётся на той клавише, где он у тебя сейчас."""
         def local_selection():

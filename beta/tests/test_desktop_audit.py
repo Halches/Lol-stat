@@ -46,6 +46,8 @@ class DesktopAuditTests(unittest.TestCase):
               patch.object(overlays, "foreground_game", return_value=None),
               patch.object(sys, "argv", ["test", "--smoke"])):
             window = qt.Window()
+        window.companion.recommendation_state.return_value = {'state': 'idle', 'active': False,
+                                                              'source': 'Riot', 'availableParts': []}
         window.timer.stop()
         self.addCleanup(window.close)
         return window

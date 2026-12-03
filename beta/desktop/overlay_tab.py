@@ -1,8 +1,8 @@
 """Find the visible scoreboard frame for the in-game design preview."""
-from concurrent.futures import ThreadPoolExecutor
 from time import monotonic
 
 from tab_detect import detect, find_frames
+from desktop.task_queue import QueueExecutor
 
 FRAME_TOLERANCE = 8
 IDENTITY_GRACE = 1.4
@@ -39,7 +39,7 @@ def capture_frame(rect, portraits=None, players=None):
 
 class TabFrameFinder:
     def __init__(self):
-        self.executor = ThreadPoolExecutor(max_workers=1)
+        self.executor = QueueExecutor(max_workers=1, priority=5)
         self.rect = None
         self.revision = 0
         self.job = None

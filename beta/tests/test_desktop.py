@@ -24,6 +24,13 @@ def gameflow(phase, game_id=None, queue=None):
     return {"phase": phase, "gameData": {"gameId": game_id, "queue": {"id": queue}}}
 
 
+def importable_build():
+    return {'championKey': 'Viktor', 'role': 'MIDDLE', 'patch': '16.23', 'mapId': 11,
+            'variant': {'prim': 8200, 'sec': 8300, 'perks': [8214, 8226, 8210, 8237, 8306, 8352],
+                        'shards': [5005, 5008, 5001]},
+            'sets': [('Виктор', [('Основа', [3157])])]}
+
+
 class GameflowTests(unittest.TestCase):
     def snapshots(self, *events, home=False):
         client = Mock(port=1234)
@@ -586,13 +593,13 @@ class ManualDraftRoleTests(unittest.TestCase):
                  "actions": [[{"actorCellId": 0, "type": "pick", "championId": 112, "completed": True}]]}
         client.champ_select.side_effect = [draft, OSError("Client disconnected")]
         client.set_runes.return_value = True
-        catalog = DraftRosterTests.catalog
+        catalog = dict(DraftRosterTests.catalog, items={'3157': {'maps': {'11': True}}})
         with (patch("desktop.worker.read_catalog", return_value=catalog),
               patch.object(Companion, "update_catalog", return_value=catalog)):
             companion = Companion(client)
         self.addCleanup(companion.close)
         companion.build_key = ("Viktor", "MIDDLE", 112, 15)
-        build = {"variant": {"prim": 8200, "sec": 8000, "perks": [], "shards": []}, "sets": []}
+        build = importable_build()
         companion.build = {"pick": build}
         shown = companion.visible_builds()["pick"]["revision"]
         result = companion.export(list(companion.build_key), "pick", revision=shown)

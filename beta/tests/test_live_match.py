@@ -24,13 +24,13 @@ class FlexTests(unittest.TestCase):
                 client.champ_select.return_value=draft
                 client.set_runes.side_effect=lambda *args,**kwargs: bool(kwargs['draft_session']())
                 client.set_items.side_effect=lambda *args,**kwargs: bool(kwargs['draft_session']())
-                catalog=desktop.DraftRosterTests.catalog
+                catalog=dict(desktop.DraftRosterTests.catalog,items={'3157':{'maps':{'11':True}}})
                 with patch('desktop.worker.read_catalog',return_value=catalog),patch.object(Companion,'update_catalog',return_value=catalog):
                     companion=Companion(client)
                 self.addCleanup(companion.close)
                 companion.build_key=('Viktor','MIDDLE',112,15)
                 companion.draft_flow_binding=((companion.flow_generation,15),14)
-                companion.build={'pick':{'variant':{'prim':8200,'sec':8000,'perks':[],'shards':[]},'sets':[]}}
+                companion.build={'pick':desktop.importable_build()}
                 result=companion.export(list(companion.build_key),'pick')
                 self.assertEqual(client.set_runes.called,expected)
                 if expected:

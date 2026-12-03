@@ -52,6 +52,33 @@ class FullAPITests(unittest.TestCase):
                     "update_notes_1", "update_notes_2", "update_notes_3", "main_scroll"):
             self.assertIn(key, controls)
 
+    def test_background_models_explain_queue_and_riot_without_secrets(self):
+        tasks = self.good('read', model='tasks')['data']
+        self.assertIsInstance(tasks, dict)
+        self.assertNotIn('token', json.dumps(tasks))
+        expected = {'state': 'ready', 'active': True, 'source': 'Riot', 'availableParts': ['runes']}
+        self.window.companion.recommendation_state.return_value = expected
+        self.assertEqual(self.good('read', model='recommendations')['data'], expected)
+        state = self.good('state')
+        self.assertEqual(state['recommendations'], expected)
+        self.assertIn('tasks', state)
+        response = self.send('set', control='tasks', value=0)
+        self.assertFalse(response['ok'])
+
+    def test_incompatible_build_disables_real_import_controls(self):
+        build = desktop_checks.DesktopAuditTests.personal_build(self)['personal']
+        blocked = {'ok': False, 'errors': ['Патч сборки устарел.'], 'warnings': []}
+        build['compatibility'] = dict(blocked, parts={part: blocked for part in ('runes', 'items', 'spells')})
+        self.window.snapshot = {'phase': 'draft', 'locked': True, 'draftKey': ['Viktor', 'MIDDLE', 112, 15],
+                                'build': build, 'buildOptions': {'pick': build}, 'draft': {'gameId': 15}}
+        self.window.paint_snapshot()
+        self.window.draft_screen.show_tab('build', '')
+        self.app.processEvents()
+        self.assertFalse(self.window.import_button.isEnabled())
+        self.assertIn('Патч', self.window.import_hint.text())
+        self.assertEqual(self.good('read', model='build')['data']['compatibility'], build['compatibility'])
+        self.assertEqual(self.send('click', control='import_build')['error']['code'], 'control_disabled')
+
     def test_find_and_read_return_labels_ranges_values_and_screen_text(self):
         self.page("assistant")
         result = self.good("find", query="Громкость", visibleOnly=True)
