@@ -84,15 +84,22 @@ def _check_context(build, champion, role, map_id, errors, warnings):
     return expected_mode
 
 
-def _check_patch(catalog, build, errors, warnings):
+def _check_patch(catalog, build, game_patch, errors, warnings):
     patch = normalize_patch(build.get("patch"))
     current = normalize_patch(catalog.get("patch"))
+    game = normalize_patch(game_patch)
     if patch is None:
         warnings.append("Точный патч сборки неизвестен. Проверка использует доступные идентификаторы.")
     if current is None:
         warnings.append("Патч каталога неизвестен. Проверка использует доступные идентификаторы.")
     if patch and current and patch != current:
         errors.append(f"Патч сборки {patch[0]}.{patch[1]} не совпадает с патчем каталога {current[0]}.{current[1]}.")
+    if game is None:
+        warnings.append("Патч игры не подтверждён клиентом LoL.")
+    elif current and game != current:
+        errors.append(f"Патч игры {game[0]}.{game[1]} не совпадает с патчем каталога {current[0]}.{current[1]}.")
+    elif current is None and patch and game != patch:
+        errors.append(f"Патч сборки {patch[0]}.{patch[1]} не совпадает с патчем игры {game[0]}.{game[1]}.")
     return current
 
 
@@ -200,14 +207,14 @@ def _result(errors, warnings, **extra):
     }
 
 
-def check_build(catalog, build, *, champion, role, map_id=11, parts=PARTS):
+def check_build(catalog, build, *, champion, role, map_id=11, parts=PARTS, game_patch=None):
     """Проверяет общий контекст и даёт отдельный результат для каждой запрошенной части."""
     if not _sequence(parts) or not parts or any(part not in PARTS for part in parts):
         return _result(["Выберите руны, предметы или заклинания для импорта."], [], parts={})
     build, catalog = _record(build), _record(catalog)
     errors, warnings = [], []
     mode = _check_context(build, champion, role, map_id, errors, warnings)
-    patch = _check_patch(catalog, build, errors, warnings)
+    patch = _check_patch(catalog, build, game_patch, errors, warnings)
     results = {}
     for part in dict.fromkeys(parts):
         part_errors, part_warnings = list(errors), list(warnings)

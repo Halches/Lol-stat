@@ -56,7 +56,8 @@ class FullAPITests(unittest.TestCase):
         tasks = self.good('read', model='tasks')['data']
         self.assertIsInstance(tasks, dict)
         self.assertNotIn('token', json.dumps(tasks))
-        expected = {'state': 'ready', 'active': True, 'source': 'Riot', 'availableParts': ['runes']}
+        expected = {'state': 'ready', 'active': True, 'source': 'Riot',
+                    'availableParts': ['runes'], 'gamePatch': '16.23'}
         self.window.companion.recommendation_state.return_value = expected
         self.assertEqual(self.good('read', model='recommendations')['data'], expected)
         state = self.good('state')

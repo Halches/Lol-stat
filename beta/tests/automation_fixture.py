@@ -40,7 +40,7 @@ window.draft_active = False
 window.is_home = lambda: True
 window.overlays = SimpleNamespace(visible=lambda: False)
 window.companion = SimpleNamespace(recommendation_state=lambda: {
-    'state': 'idle', 'active': False, 'source': 'Riot', 'availableParts': []})
+    'state': 'idle', 'active': False, 'source': 'Riot', 'availableParts': [], 'gamePatch': None})
 server = AutomationServer(window, base, directory=directory)
 server.add(marker, marker, action, "button")
 assert server.start()

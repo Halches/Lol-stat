@@ -315,7 +315,11 @@ class HomeTests(unittest.TestCase):
     def test_preview_reuses_provider_with_no_import_or_live_build_state(self):
         build = {"champion": "Виктор", "sets": ["items"], "variant": {"perks": []}, "spells": [4, 12]}
         with patch("desktop.worker.load_build", return_value={"pick": build}) as fetch:
-            self.assertEqual(self.companion.preview_build(112, "MIDDLE"), {"pick": {"champion": "Виктор"}})
+            preview = self.companion.preview_build(112, "MIDDLE")
+            self.assertEqual(set(preview), {"pick"})
+            self.assertEqual(set(preview["pick"]), {"champion", "compatibility"})
+            self.assertEqual(preview["pick"]["champion"], "Виктор")
+            self.assertFalse(preview["pick"]["compatibility"]["parts"]["runes"]["ok"])
             self.assertEqual(self.companion.preview_build(999, "MIDDLE"), {})
             fetch.assert_called_once_with(self.catalog, "Viktor", "MIDDLE", 112)
         self.assertIsNone(self.companion.build)
@@ -471,6 +475,7 @@ class HomeTests(unittest.TestCase):
         champion = {"key": "112", "name": "Виктор", "tags": [], "info": {"magic": 9, "attack": 2, "defense": 4}}
         with patch("desktop.worker.get_json", side_effect=[
             ["16.24.1"], {"data": {"Viktor": champion}}, {"data": {"3157": {"name": "Жоня"}}},
+            {"data": {"SummonerFlash": {"key": "4", "modes": ["CLASSIC", "ARAM"]}}},
         ]):
             recovered = Companion.update_catalog({"patch": "16.24.1", "ids": {}, "items": {}})
         self.assertEqual(recovered["ids"], {"112": "Viktor"})

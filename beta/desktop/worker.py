@@ -23,7 +23,7 @@ import core
 import lcu
 import rune_catalog
 from desktop.task_queue import QueueExecutor
-from desktop.build_compatibility import check_build
+from desktop.build_compatibility import check_build, normalize_patch
 from desktop.riot_recommendations import from_pages
 
 if __package__:
@@ -60,7 +60,11 @@ def get_json(url):
 def public_catalog(path):
     with path.open(encoding="utf-8") as file:
         snapshot = json.load(file)
-    return {key: snapshot[key] for key in ("patch", "ids", "names", "items", "champs")}
+    keys = ("patch", "ids", "names", "items", "champs")
+    catalog = {key: snapshot[key] for key in keys}
+    if "spell_modes" in snapshot:
+        catalog["spell_modes"] = snapshot["spell_modes"]
+    return catalog
 
 
 def read_catalog():
@@ -69,6 +73,30 @@ def read_catalog():
     else:
         path = Path(__file__).resolve().parents[1] / "data.json"
     return public_catalog(path)
+
+
+def catalog_with_spell_modes(catalog):
+    if catalog.get("spell_modes"):
+        return catalog
+    patch = catalog["patch"]
+    data = get_json(f"{DDRAGON}/cdn/{patch}/data/ru_RU/summoner.json")["data"]
+    if not isinstance(data, dict) or not data:
+        raise ValueError("В каталоге Riot нет заклинаний.")
+    spell_modes = {}
+    for name, spell in data.items():
+        key, modes = spell["key"], spell["modes"]
+        if (not isinstance(key, str) or not re.fullmatch(r"[0-9]{1,10}", key)
+                or not isinstance(modes, list) or not modes
+                or not all(isinstance(mode, str) and mode.strip() for mode in modes)):
+            raise ValueError("Неполные правила заклинаний в каталоге Riot.")
+        expected_name = core.SPELL_KEY.get(int(key))
+        if expected_name == name:
+            spell_modes[name] = modes
+        elif expected_name or name in core.SPELL_ID:
+            raise ValueError("Не совпадают идентификаторы заклинаний в каталоге Riot.")
+    if not spell_modes:
+        raise ValueError("В каталоге Riot нет поддерживаемых заклинаний.")
+    return dict(catalog, spell_modes=spell_modes)
 
 
 def read_build_response(catalog, champion, role, cid):
@@ -123,10 +151,28 @@ def load_build(catalog, champion, role, cid):
     return builds
 
 
+def read_game_patch(client):
+    try:
+        version = client.game_version()
+    except SOURCE_ERRORS:
+        return None
+    return version if normalize_patch(version) else None
+
+
 def load_riot_build(catalog, client, champion, role, cid):
-    version = client.game_version()
-    return from_pages(client.recommended_pages(cid, role, 11), catalog, champion, role, cid,
-                      patch=version, map_id=11)
+    connection = client.port, client.token
+    if not all(connection):
+        return {}, None
+    game_patch = read_game_patch(client)
+    if (client.port, client.token) != connection:
+        return {}, None
+    try:
+        pages = client.recommended_pages(cid, role, 11)
+    except SOURCE_ERRORS:
+        pages = []
+    if (client.port, client.token) != connection:
+        return {}, None
+    return from_pages(pages, catalog, champion, role, cid, patch=game_patch, map_id=11), game_patch
 
 
 def draft_roster(session, catalog):
@@ -286,6 +332,7 @@ class Companion:
         self.riot_job = self.riot_context = self.riot_build = None
         self.riot_retry_at = 0
         self.riot_state = 'idle'
+        self._confirmed_game_patch = None
         self.closed = False
         self.card_stats = DraftStats(read_build_response, get_json)
         self.draft_profiles = DraftProfiles()
@@ -338,7 +385,7 @@ class Companion:
             if not isinstance(latest, str) or not re.fullmatch(r"\d+\.\d+\.\d+", latest):
                 return fallback
             if latest == fallback.get("patch") and fallback.get("ids") and fallback.get("items"):
-                return fallback
+                return catalog_with_spell_modes(fallback)
             base = f"{DDRAGON}/cdn/{latest}/data/ru_RU/"
             names = get_json(base + "champion.json")["data"]
             if not isinstance(names, dict) or not names:
@@ -353,7 +400,7 @@ class Companion:
                     or not all(isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
                                for item in items.values())):
                 return fallback
-            return {
+            updated = {
                 "patch": latest, "names": {champ: data["name"] for champ, data in names.items()},
                 "ids": ids,
                 "items": items,
@@ -361,6 +408,10 @@ class Companion:
                                    "atk": data["info"]["attack"], "def": data["info"]["defense"]}
                            for champ, data in names.items()},
             }
+            try:
+                return catalog_with_spell_modes(updated)
+            except SOURCE_ERRORS:
+                return updated
         except SOURCE_ERRORS:
             return fallback
 
@@ -500,11 +551,12 @@ class Companion:
         self.latest_match = next((row for row in profile["matches"] if row["queue"] in SUPPORTED_QUEUES), None)
 
     def preview_build(self, champion_id, role, *, include_specials=False):
-        catalog = self.catalog
+        catalog, game_patch = self.catalog, self.game_patch
         champion = catalog["ids"].get(str(champion_id))
         if champion and role in ROLES:
             if not include_specials:
-                return public_builds(load_build(catalog, champion, role, champion_id))
+                builds = load_build(catalog, champion, role, champion_id)
+                return public_builds(builds, catalog, champion=champion, role=role, game_patch=game_patch)
             unavailable = None
             try:
                 builds = load_build(catalog, champion, role, champion_id) or {}
@@ -515,7 +567,7 @@ class Companion:
             options = {**builds, **specialists, **special_options(tournaments, personal, None, catalog["names"])}
             if not options and unavailable:
                 raise unavailable
-            return public_builds(options)
+            return public_builds(options, catalog, champion=champion, role=role, game_patch=game_patch)
         return {}
 
     def read_home_profile(self, client, history_limit):
@@ -534,6 +586,17 @@ class Companion:
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.riot_executor.shutdown(wait=False, cancel_futures=True)
 
+    @property
+    def game_patch(self):
+        confirmed = self._confirmed_game_patch
+        if confirmed and confirmed[0] == (self.lcu.port, self.lcu.token):
+            return confirmed[1]
+        return None
+
+    def remember_game_patch(self, connection, game_patch):
+        if game_patch is not None and connection == (self.lcu.port, self.lcu.token):
+            self._confirmed_game_patch = connection, game_patch
+
     def update_riot_build(self, key, now, *, fetch=True):
         context = (key, self.catalog.get('patch'), self.lcu.port, self.lcu.token)
         if context != self.riot_context:
@@ -547,21 +610,33 @@ class Companion:
             self.riot_job = None
             if requested == context:
                 try:
-                    self.riot_build = job.result() or None
+                    builds, game_patch = job.result()
+                    self.remember_game_patch(context[-2:], game_patch)
+                    self.riot_build = builds or None
                 except (CancelledError, *SOURCE_ERRORS):
                     self.riot_build = None
                 self.riot_state = 'ready' if self.riot_build else 'unavailable'
                 self.riot_retry_at = now + (300 if self.riot_build else 30)
         if fetch and not self.closed and self.riot_job is None and now >= self.riot_retry_at:
-            self.riot_state = 'loading'
-            self.riot_job = context, self.riot_executor.submit(load_riot_build, self.catalog, copy(self.lcu), *key[:3])
+            client = copy(self.lcu)
+            if (client.port, client.token) == context[-2:]:
+                self.riot_state = 'loading'
+                self.riot_job = context, self.riot_executor.submit(load_riot_build, self.catalog, client, *key[:3])
 
     def recommendation_state(self):
-        build = next(iter((self.riot_build or {}).values()), {})
-        return {'state': self.riot_state,
-                'active': bool(not self.build and self.riot_build),
-                'source': 'Riot', 'availableParts': (['runes'] + (['spells'] if build.get('spellNames') else []))
-                if build else []}
+        builds, key, state = self.riot_build, self.build_key, self.riot_state
+        game_patch = self.game_patch
+        context = self.riot_context
+        if context and context[-2:] != (self.lcu.port, self.lcu.token):
+            builds, state = None, 'idle'
+        available = []
+        if builds and key:
+            build = next(iter(builds.values()))
+            checked = check_build(self.catalog, build, champion=key[0], role=key[1],
+                                  parts=('runes', 'spells'), game_patch=game_patch)
+            available = [part for part, result in checked['parts'].items() if result['ok']]
+        return {'state': state, 'active': bool(not self.build and builds), 'source': 'Riot',
+                'availableParts': available, 'gamePatch': game_patch}
 
     def update_special_builds(self, key, roster, now, *, fetch=True):
         champion, role, cid, _ = key
@@ -663,6 +738,8 @@ class Companion:
             self.catalog_after = now + 900
             try:
                 self.catalog = job.result()
+                if not self.catalog.get('spell_modes'):
+                    self.catalog_after = now + 30
             except SOURCE_ERRORS:
                 self.catalog_after = now + 30
         if self.catalog_job is None and now >= self.catalog_after:
@@ -679,6 +756,7 @@ class Companion:
         if previous and any((port and (port, token) != previous) or (token and token != previous[1])
                             for port, token in (before, connection)):
             self.clear_build()
+            self._confirmed_game_patch = None
             self.game = self.finished = self.role_draft_id = self.flow_connection = None
             self.role_overrides.clear()
             self.draft_profiles.clear()
@@ -814,13 +892,11 @@ class Companion:
         return {**(self.build or self.riot_build or {}), **self.special_builds}
 
     def visible_builds(self):
-        builds = self.available_builds()
-        visible = public_builds(builds, revisions=True)
-        if self.build_key:
-            champion, role = self.build_key[:2]
-            for key, build in builds.items():
-                visible[key]['compatibility'] = check_build(self.catalog, build, champion=champion, role=role)
-        return visible
+        key = self.build_key
+        if not key:
+            return {}
+        return public_builds(self.available_builds(), self.catalog, champion=key[0], role=key[1],
+                             game_patch=self.game_patch, revisions=True)
 
     def export(self, supplied, choice=None, spells_only=False, *, revision=None):
         builds = self.available_builds()
@@ -886,8 +962,16 @@ class Companion:
             return {"results": ["Не удалось подтвердить исходный драфт. Проверьте клиент LoL."]}
         if not locked:
             return {"results": ["Сначала зафиксируйте этого чемпиона."]}
+        version_client = copy(self.lcu)
+        game_patch = read_game_patch(version_client)
+        if (self.lcu.port, self.lcu.token) != connection:
+            return {"results": ["Подключение к клиенту LoL изменилось. Проверьте текущий драфт."]}
+        if (version_client.port, version_client.token) == connection:
+            self.remember_game_patch(connection, game_patch)
         parts = ('spells',) if spells_only else ('runes', 'items')
-        compatibility = check_build(catalog, build, champion=key[0], role=key[1], parts=parts)
+        compatibility = check_build(catalog, build, champion=key[0], role=key[1], parts=parts,
+                                    game_patch=self.game_patch)
+
         def denied(part):
             title = {'runes': 'Руны', 'items': 'Предметы', 'spells': 'Заклинания'}[part]
             return title + ': ' + ' '.join(compatibility['parts'][part]['errors'])
@@ -931,10 +1015,15 @@ def build_revision(build):
     return sha256(json.dumps(build, sort_keys=True).encode()).hexdigest()
 
 
-def public_builds(builds, *, revisions=False):
-    return {key: {**{name: value for name, value in build.items() if name not in {"variant", "sets", "spells"}},
-                  **({"revision": build_revision(build)} if revisions else {})}
-            for key, build in (builds or {}).items()}
+def public_builds(builds, catalog, *, champion, role, game_patch, revisions=False):
+    visible = {}
+    for key, build in (builds or {}).items():
+        row = {name: value for name, value in build.items() if name not in {"variant", "sets", "spells"}}
+        row["compatibility"] = check_build(catalog, build, champion=champion, role=role, game_patch=game_patch)
+        if revisions:
+            row["revision"] = build_revision(build)
+        visible[key] = row
+    return visible
 
 
 def serve():
@@ -960,6 +1049,11 @@ if __name__ == "__main__":
     parser.add_argument("--catalog", type=Path)
     args = parser.parse_args()
     if args.catalog:
-        args.catalog.write_text(json.dumps(read_catalog(), ensure_ascii=False), encoding="utf-8")
+        catalog = read_catalog()
+        try:
+            catalog = catalog_with_spell_modes(catalog)
+        except SOURCE_ERRORS:
+            pass
+        args.catalog.write_text(json.dumps(catalog, ensure_ascii=False), encoding="utf-8")
     else:
         serve()
