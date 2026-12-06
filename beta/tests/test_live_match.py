@@ -168,16 +168,28 @@ class LiveCardsTests(unittest.TestCase):
         raw = voice.snapshot(gold=100)
         old = Future();old.set_result(raw)
         feed.session = (0,1);feed.contents = {'metrics':{'lines':['old']}}
+        feed.raw_snapshot = raw
         feed.job = ((0,1),old)
         with patch('desktop.live_overlays.monotonic',return_value=104):
             feed.poll()
         self.assertEqual(feed.contents,{})
+        self.assertIsNone(feed.raw_snapshot)
         same = Future();same.set_result(raw)
         feed.job=((0,2),same)
         feed.clock=raw['gameData']['gameTime'];feed.clock_at=100;feed.observed=104
         with patch('desktop.live_overlays.monotonic',return_value=104):
             feed.poll()
         self.assertEqual(feed.contents,{})
+        self.assertIsNone(feed.raw_snapshot)
+        fresh = Future();fresh.set_result(voice.snapshot(t=302))
+        feed.job=((0,2),fresh)
+        with patch('desktop.live_overlays.monotonic',return_value=104):
+            feed.poll()
+        self.assertIs(feed.raw_snapshot, fresh.result())
+        companion.voice_context['active'] = False
+        with patch('desktop.live_overlays.monotonic',return_value=105):
+            feed.poll()
+        self.assertIsNone(feed.raw_snapshot)
 
     def test_live_values_and_missing_input_do_not_use_samples(self):
         raw = voice.snapshot(gold=2345)

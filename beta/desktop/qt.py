@@ -27,6 +27,8 @@ from connection import connection_view
 from navigation import navigation_icon
 from desktop.live_overlays import LiveFeed
 from journal_pages import ChampionsPage, JournalBanner, ProfileRail
+from desktop.formula_host import FormulaHost
+from desktop.formulas import FormulasPage, DefenseSummary
 
 
 PHASES = {
@@ -50,6 +52,7 @@ HOME_PAGES = {
     "champions": "Чемпионы",
     "overlays": "Оверлеи",
     "builds": "Сборки",
+    "formulas": "Формулы",
     "assistant": "Голосовой помощник",
     "settings": "Настройки",
     "updates": "Обновление",
@@ -79,6 +82,7 @@ class Window(QWidget):
         self.executor = QueueExecutor(max_workers=1, priority=5)
         self.preview_executor = QueueExecutor(max_workers=1, priority=60)
         self.settings = QSettings("LoL Helper", "Closed Beta")
+        self.formulas = FormulaHost(self)
         self.assistant = Assistant(self.settings, self.companion, self,
                                    running="--probe" not in sys.argv and "--smoke" not in sys.argv)
         self.snapshot = {"phase": "offline"}
@@ -179,6 +183,11 @@ class Window(QWidget):
         hero_contents.addStretch()
         layout.addWidget(self.hero)
 
+        self.defense_summary = DefenseSummary(self.formulas, compact=True)
+        self.formulas.summary = self.defense_summary
+        self.defense_summary.hide()
+        layout.addWidget(self.defense_summary)
+
         self.workspace = QWidget()
         menu = QVBoxLayout(self.workspace)
         menu.setContentsMargins(0, 0, 0, 0)
@@ -227,9 +236,11 @@ class Window(QWidget):
             running=not self.probe and "--smoke" not in sys.argv)
         self.updates_page.restart.connect(self.close)
         self.updates_page.changed.connect(self.update_update_notice)
+        self.formulas_page = FormulasPage(self.formulas)
+        self.formulas.page = self.formulas_page
         self.home_views = {"overview": self.dashboard, "history": self.match_history, "builds": self.build_page,
                            "champions": self.champions_page, "overlays": self.overlays_page,
-                           "assistant": self.assistant_page,
+                           "assistant": self.assistant_page, "formulas": self.formulas_page,
                            "settings": self.settings_page.parentWidget(), "updates": self.updates_page}
         for key, view in self.home_views.items():
             if key != "settings":
@@ -437,6 +448,9 @@ class Window(QWidget):
 
     def update_live_cards(self, contents):
         data = dict(contents)
+        context = self.companion.voice_context or {}
+        self.formulas.observe(self.live_feed.raw_snapshot, active=self.snapshot.get("phase") == "game",
+                              session=self.live_feed.session, role=context.get("role", ""))
         self.live_feed.build = self.match_build
         if self.assistant.text_message and monotonic() < self.assistant.text_until:
             if self.assistant.flag("assistant/enabled", False):
@@ -1294,6 +1308,7 @@ class Window(QWidget):
             self.headline.setText(PHASES.get(phase, "Лобби подключено · ожидаем выбор чемпионов"))
             self.status.clear()
         self.hero.setVisible(not home and not drafting)
+        self.defense_summary.setVisible(phase == "game")
         self.game_header.setVisible(not home)
         self.status.setVisible(bool(self.status.text()))
         self.workspace.setVisible(home)
@@ -1437,6 +1452,7 @@ class Window(QWidget):
         self.updates_page.close()
         self.automation.close()
         self.live_feed.close()
+        self.formulas.close()
         self.overlays.close()
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.preview_executor.shutdown(wait=False, cancel_futures=True)
@@ -1450,6 +1466,14 @@ def main():
     app.setStyle("Fusion")
     app.setStyleSheet(STYLE)
     window = Window()
+    if "--smoke" in sys.argv:
+        from desktop.game_formulas import compare_defenses
+        if compare_defenses(3000, 100, 30, (60, 40, 0))['winners'] != ['mr']:
+            raise RuntimeError('Не прошла проверка защитного расчёта')
+        for key in ('hp', 'armor', 'mr', 'ad', 'ap', 'attack_speed', 'haste', 'movement',
+                    'tenacity', 'adaptive', 'crit', 'mana', 'regen', 'lifesteal', 'penetration', 'heal_power'):
+            if window.formulas.icons.label('stat', key, 22).pixmap().isNull():
+                raise RuntimeError('В EXE отсутствует игровая иконка: ' + key)
     if error := last_update_error():
         window.show_home_page("updates")
         window.updates_page.status.setText(f"Обновление не установлено. {error}")

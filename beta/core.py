@@ -1438,7 +1438,11 @@ def parse_lola_full(j, data=None):
     out['games'] = header.get('n') or j.get('n')
     out['wr'] = header.get('wr')
     dm = header.get('damage')
-    if isinstance(dm, dict) and dm: out['dmg'] = {'ad': dm.get('physical', 0), 'ap': dm.get('magic', 0), 'true': dm.get('true', 0)}
+    if isinstance(dm, dict):
+        values = [dm.get(key) for key in ('physical', 'magic', 'true')]
+        if all(type(v) in (int, float) and math.isfinite(v) and v >= 0 for v in values) and any(values):
+            out['dmg'] = dict(zip(('ad', 'ap', 'true'), values))
+            out['damage_schema'] = 1
     used = set(pick['core']) | set((win or pick)['core'])
     situ = []
     boots = j['boots'][:3] if isinstance(j.get('boots'), list) else []
