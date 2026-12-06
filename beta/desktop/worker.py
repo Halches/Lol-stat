@@ -1007,7 +1007,12 @@ class Companion:
             items = self.lcu.set_items(None, key[2], build["sets"], None, 11, draft_session=confirmed_draft)
         except SOURCE_ERRORS:
             items = False
-        results.append("Набор предметов добавлен" if items else "Набор предметов не добавлен")
+        if items:
+            results.append("Набор предметов добавлен")
+        elif getattr(self.lcu, 'items_saved', False) is True:
+            results.append("Набор предметов сохранён, но приоритет в магазине не применён. Повторите импорт.")
+        else:
+            results.append("Набор предметов не добавлен")
         return {"results": results, 'compatibility': compatibility}
 
 
