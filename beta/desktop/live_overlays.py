@@ -78,6 +78,7 @@ class LiveFeed(QObject):
         self.job = None
         self.closed = False
         self.contents = {}
+        self.raw_snapshot = None
         self.observed = 0
         self.build = None
         self.quick_buy = QuickBuyReader()
@@ -100,9 +101,11 @@ class LiveFeed(QObject):
         if session != self.session:
             self.session = session
             self.contents = {}
+            self.raw_snapshot = None
             self.clock = None
         if not active or monotonic() - self.observed > 3:
             self.contents = {}
+            self.raw_snapshot = None
         if self.job and self.job[1].done():
             requested, job = self.job
             self.job = None
@@ -115,10 +118,12 @@ class LiveFeed(QObject):
                     self.contents = (live_cards(raw, self.companion.catalog, context.get("role", ""), self.build, self.purchase_status)
                                      if monotonic() - self.clock_at < 3 else {})
                     self.observed = monotonic()
+                    self.raw_snapshot = raw if self.contents else None
                     if self.contents.get("tab"):
                         self.contents["tab"]["visual"]["session"] = session
             except (OSError, ValueError, TypeError, KeyError, AttributeError):
                 self.contents = {}
+                self.raw_snapshot = None
         if active and self.job is None and not self.closed:
             self.job = session, self.executor.submit(read_live)
         self.changed.emit(self.contents)

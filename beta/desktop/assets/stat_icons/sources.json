@@ -1,0 +1,86 @@
+{
+  "retrieved": "2026-12-04",
+  "ddragon_version": "16.23.1",
+  "assets": [
+    {
+      "key": "hp",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodshealthplusicon.png",
+      "bytes": 183
+    },
+    {
+      "key": "armor",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodsarmoricon.png",
+      "bytes": 366
+    },
+    {
+      "key": "mr",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodsmagicresicon.png",
+      "bytes": 606
+    },
+    {
+      "key": "ad",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodsattackdamageicon.png",
+      "bytes": 390
+    },
+    {
+      "key": "ap",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodsabilitypowericon.png",
+      "bytes": 379
+    },
+    {
+      "key": "attack_speed",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodsattackspeedicon.png",
+      "bytes": 280
+    },
+    {
+      "key": "haste",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodscdrscalingicon.png",
+      "bytes": 467
+    },
+    {
+      "key": "movement",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodsmovementspeedicon.png",
+      "bytes": 467
+    },
+    {
+      "key": "tenacity",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodstenacityicon.png",
+      "bytes": 197
+    },
+    {
+      "key": "adaptive",
+      "url": "https://raw.communitydragon.org/latest/game/assets/perks/statmods/statmodsadaptiveforceicon.png",
+      "bytes": 319
+    },
+    {
+      "key": "crit",
+      "url": "https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/1018.png",
+      "bytes": 5595
+    },
+    {
+      "key": "mana",
+      "url": "https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/1027.png",
+      "bytes": 4212
+    },
+    {
+      "key": "regen",
+      "url": "https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/1006.png",
+      "bytes": 4129
+    },
+    {
+      "key": "lifesteal",
+      "url": "https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/1053.png",
+      "bytes": 5406
+    },
+    {
+      "key": "penetration",
+      "url": "https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/3134.png",
+      "bytes": 5232
+    },
+    {
+      "key": "heal_power",
+      "url": "https://ddragon.leagueoflegends.com/cdn/16.23.1/img/item/3114.png",
+      "bytes": 6318
+    }
+  ]
+}
