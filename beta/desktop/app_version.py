@@ -1,2 +1,2 @@
 """Single version shared by the EXE, release workflow and update checks."""
-VERSION = "v3.0.11"
+VERSION = "v3.0.12"

@@ -1,6 +1,8 @@
 # Связь с клиентом LoL (LCU) и с игрой (Live Client Data). Только чтение, кроме импорта рун и набора предметов.
 import base64, json, os, re, ssl, subprocess, urllib.parse, urllib.request
 import uuid
+import tempfile
+from pathlib import Path
 import profile_ranks
 import rune_catalog
 
@@ -36,6 +38,7 @@ class LCU:
     def __init__(self):
         self.port = self.token = None
         self.last_error = ''
+        self.items_saved = False
 
     def find(self):
         """Порт и пароль клиента: из командной строки LeagueClientUx, иначе из lockfile."""
@@ -377,8 +380,63 @@ class LCU:
             label in ('Предмет 4', 'Предмет 5', 'Предмет 6') or label.startswith('Ситуативно: ')
             for label in labels[1:]))
 
+    def _prioritize_shop_items(self, imported):
+        """LCU удаляет priority: задаём его в созданных клиентом файлах магазина."""
+        try:
+            install_dir = self.call('/data-store/v1/install-dir')
+            if not isinstance(install_dir, str) or not install_dir:
+                self.last_error = 'наборы сохранены, но путь к файлам магазина недоступен'
+                return False
+            config = Path(install_dir) / 'Config'
+            expected = {page['uid']: (slot, page) for slot, page in enumerate(imported)}
+            found = set()
+            files = list(config.glob('Champions/*/Recommended/RIOT_ItemSet_*.json'))
+            files.extend(config.glob('Global/Recommended/RIOT_ItemSet_*.json'))
+            for file in files:
+                try:
+                    page = json.loads(file.read_text(encoding='utf-8-sig'))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(page, dict) or not isinstance(page.get('uid'), str) or page['uid'] not in expected:
+                    continue
+                slot, source = expected[page['uid']]
+                blocks = page.get('blocks')
+                maps = source['associatedMaps']
+                allowed_maps = {({11: 'SR', 12: 'HA'}).get(map_id, 'any') for map_id in maps} or {'any'}
+                if (page.get('associatedChampions') != source['associatedChampions']
+                        or page.get('associatedMaps') != maps or page.get('map') not in allowed_maps
+                        or page.get('title') != source['title'] or not isinstance(blocks, list)
+                        or not all(isinstance(block, dict) for block in blocks)
+                        or [(block.get('type'), block.get('items')) for block in blocks]
+                           != [(block['type'], block['items']) for block in source['blocks']]):
+                    continue
+                # Игра сортирует приоритетные наборы по убыванию. LCU использует
+                # другой порядок и при экспорте даёт обычным наборам ранг до 9999.
+                rank = 2147483647 - slot
+                if page.get('priority') is not True or page.get('sortrank') != rank:
+                    page.update(priority=True, sortrank=rank)
+                    temporary = None
+                    try:
+                        with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=file.parent,
+                                                         prefix='LoLHelper-', suffix='.tmp', delete=False) as output:
+                            temporary = Path(output.name)
+                            json.dump(page, output, ensure_ascii=False)
+                        os.replace(temporary, file)
+                    finally:
+                        if temporary is not None:
+                            temporary.unlink(missing_ok=True)
+                found.add(page['uid'])
+            if found != set(expected):
+                self.last_error = 'наборы сохранены, но клиент не создал все актуальные файлы магазина'
+                return False
+            return True
+        except (OSError, ValueError) as error:
+            self.last_error = f'наборы сохранены, но приоритет в магазине не применён: {error}'
+            return False
+
     def set_items(self, summoner_id, champ_id, title, blocks, map_id=11, *, draft_session=None):
         """Наборы предметов в магазине для чемпиона. blocks: [(название, [id предметов])]; несколько наборов — title=[(название, blocks)]."""
+        self.items_saved = False
         if not summoner_id:
             s = self.call('/lol-summoner/v1/current-summoner') or {}
             summoner_id = s.get('summonerId') or s.get('accountId')
@@ -441,7 +499,8 @@ class LCU:
                 self.last_error = 'драфт изменился во время импорта'
                 return False
             if pages == updated:
-                return True
+                self.items_saved = True
+                return self._prioritize_shop_items(imported)
             self.call(path, 'PUT', dict(collection, itemSets=updated))
             saved = self.call(path)
         except Exception as error:
@@ -468,4 +527,5 @@ class LCU:
                     for original, actual in zip(personal, saved_personal))):
             self.last_error = 'клиент не подтвердил сохранение личных наборов'
             return False
-        return True
+        self.items_saved = True
+        return self._prioritize_shop_items(imported)

@@ -45,6 +45,24 @@ class ReliabilityTests(unittest.TestCase):
         shown = self.companion.visible_builds()['pick']
         return self.companion.export(list(self.companion.build_key), 'pick', spells_only, revision=shown['revision'])
 
+    def test_shop_priority_failure_reports_saved_items_without_exposing_internal_error(self):
+        self.client.set_items.return_value = False
+        self.client.items_saved = True
+        self.client.last_error = 'внутренний путь и секретная информация'
+
+        result = self.export()
+
+        self.assertIn('Набор предметов сохранён, но приоритет в магазине не применён. Повторите импорт.', result['results'])
+        self.assertNotIn(self.client.last_error, ' '.join(result['results']))
+
+    def test_failed_item_write_does_not_report_saved_items(self):
+        self.client.set_items.return_value = False
+        self.client.items_saved = False
+
+        result = self.export()
+
+        self.assertIn('Набор предметов не добавлен', result['results'])
+
     def test_known_old_patch_blocks_every_client_write(self):
         self.build['patch'] = '16.22'
         result = self.export()
