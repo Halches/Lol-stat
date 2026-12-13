@@ -24,6 +24,24 @@ restore_runes_before доступны только при наличии соо�
 Для следующего предмета из драфта приоритет у фактически импортированного
 плана. В overlays.live.purchase.visual есть provider и components.
 
+РУЧНОЕ СРАВНЕНИЕ ЗАЩИТЫ (3.0.17)
+В лобби или при отключённом клиенте откройте «Формулы».
+{"method":"click","control":"menu_formulas"}
+{"method":"select","control":"formula_section","value":"defense"}
+{"method":"set","control":"formula_defense_budget","value":1500}
+{"method":"select","control":"formula_defense_basis","value":"raw"}
+{"method":"read","model":"formulas"}
+Числовые поля formula_defense_hp, formula_defense_armor, formula_defense_mr
+задают характеристики, а formula_defense_physical, formula_defense_magic
+и formula_defense_true задают доли в процентах. При изменении доли две
+другие пересчитываются до общей суммы 100%. Для basis доступны raw (до
+защиты) и received (после). Результат model=formulas содержит mode=manual,
+stats, budget, basis, mix (доли от 0 до 1), comparison.baseline и три строки
+comparison.rows в порядке hp, armor, mr. gain — относительный прирост.
+Если данные некорректны, status=invalid, comparison=null и указана reason.
+В драфте и матче available=false, comparison=null. Изменять параметры
+нельзя и с allowHidden. Старые флаги автоматического ввода не используются.
+
 РАЗБОР И ДОКАЗАТЕЛЬСТВА (3.0.17)
 Откройте вкладку статистики в драфте. В draft.personal есть список встреч
 с ID, временем, результатом, d14, checkpoint10, показателями на 15-й минуте

@@ -33,7 +33,7 @@ from journal_pages import JournalBanner, ProfileRail
 from desktop.champion_pages import ChampionJournal, TierList, ModeMenu
 from desktop.champion_stats import MODES
 from desktop.formula_host import FormulaHost
-from desktop.formulas import FormulasPage, DefenseSummary
+from desktop.formulas import FormulasPage
 
 
 PHASES = {
@@ -201,11 +201,6 @@ class Window(QWidget):
         hero_contents.addWidget(self.status)
         hero_contents.addStretch()
         layout.addWidget(self.hero)
-
-        self.defense_summary = DefenseSummary(self.formulas, compact=True)
-        self.formulas.summary = self.defense_summary
-        self.defense_summary.hide()
-        layout.addWidget(self.defense_summary)
 
         self.workspace = QWidget()
         menu = QVBoxLayout(self.workspace)
@@ -378,6 +373,7 @@ class Window(QWidget):
         self.automation = AutomationServer(self)
         self.auto_import.register(self.automation)
         self.coach.register(self.automation)
+        self.formulas_page.register(self.automation)
         QApplication.instance().focusChanged.connect(self.reveal_focused_control)
         for page, control in self.nav_buttons.items():
             self.automation.add(f"menu_{page}", HOME_PAGES[page], control, "button")
@@ -488,8 +484,6 @@ class Window(QWidget):
         current = (playing and context.get("active") and self.live_feed.session == session
                    and monotonic() - context.get("observedAt", 0) < 4)
         data = dict(contents) if current else {}
-        self.formulas.observe(self.live_feed.raw_snapshot if current and not limited else None, active=playing and not limited,
-                              session=session, role=context.get("role", ""))
         if current and not limited and self.assistant.session == session and self.assistant.text_message and monotonic() < self.assistant.text_until:
             if self.assistant.flag("assistant/enabled", False):
                 data["advice"] = {"title": "Подсказка", "lines": [self.assistant.text_message]}
@@ -1374,6 +1368,7 @@ class Window(QWidget):
             self.import_timer.hide()
         home = self.is_home()
         self.update_champion_index()
+        self.formulas_page.setEnabled(home and phase in HOME_PHASES)
         self.set_home_active(home)
         self.preview_button.setEnabled(self.preview_job is None)
         if home:
@@ -1436,7 +1431,6 @@ class Window(QWidget):
             self.headline.setText(PHASES.get(phase, "Лобби подключено · ожидаем выбор чемпионов"))
             self.status.clear()
         self.hero.setVisible(not home and not drafting)
-        self.defense_summary.setVisible(phase == "game")
         self.game_header.setVisible(not home)
         self.status.setVisible(bool(self.status.text()))
         self.workspace.setVisible(home)
@@ -1580,7 +1574,6 @@ class Window(QWidget):
         self.updates_page.close()
         self.automation.close()
         self.live_feed.close()
-        self.formulas.close()
         self.overlays.close()
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.preview_executor.shutdown(wait=False, cancel_futures=True)
