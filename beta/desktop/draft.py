@@ -595,6 +595,9 @@ class DraftScreen(QWidget):
         self.build_status = label("", "muted", wrap=True)
         self.build_layout.addWidget(self.build_status)
         sidebar.addWidget(self.build_page)
+        self.goal = label("", "captionStrong", wrap=True)
+        self.goal.hide()
+        sidebar.addWidget(self.goal)
         self.notice_slot = QVBoxLayout()
         sidebar.addLayout(self.notice_slot)
         sidebar.addStretch()
@@ -616,6 +619,9 @@ class DraftScreen(QWidget):
             note = label("", "caption", wrap=True)
             content.addWidget(note)
             self.damage[side] = bar, note
+        self.personal = label("", "captionStrong", wrap=True)
+        self.personal.hide()
+        layout.addWidget(self.personal)
         layout.addWidget(damage)
 
         analysis, content = panel()
@@ -634,7 +640,7 @@ class DraftScreen(QWidget):
             grid.setSpacing(5)
             grid.setColumnStretch(0, 1)
             grid.setColumnStretch(1, 1)
-            chips = [ElidedLabel("draftTag") for _ in range(8)]
+            chips = [ElidedLabel("draftTag") for _ in range(10)]
             for index, chip in enumerate(chips):
                 chip.hide()
                 grid.addWidget(chip, index // 2, index % 2)
@@ -667,6 +673,15 @@ class DraftScreen(QWidget):
         if roster == self.roster:
             return
         self.roster = roster
+        history = roster.get("personal") or []
+        self.personal.setVisible(bool(history))
+        if history:
+            known = [r for r in history if r.get("gold") is not None]
+            line = (f"\nВпереди к 15 мин в {sum(r['gold']>0 for r in known)} из {len(known)} игр" if known else "")
+            self.personal.setText(f"Против {roster.get('versus')}   ·   Побед {sum(r['win'] for r in history)} из {len(history)}" + line)
+            self.personal.setToolTip("\n".join(f"{r['id']}   ·   " + ("Победа" if r['win'] else "Поражение")
+                                                + (f"   ·   {r['gold']:+} зол." if r.get("gold") is not None else "")
+                                                for r in history[:6]))
         seconds = roster.get("seconds")
         self.timer.setVisible(seconds is not None)
         if seconds is not None:

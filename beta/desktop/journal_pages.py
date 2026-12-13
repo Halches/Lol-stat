@@ -10,7 +10,7 @@ from PySide6.QtWidgets import QComboBox, QFrame, QHBoxLayout, QVBoxLayout, QWidg
 from artwork import asset_path
 from dashboard_charts import RANK_NAMES, rank_emblem
 from home import set_portrait, summarize_matches
-from palette import BG, FG, LINE, MUTED
+from palette import BG, LINE
 from widgets import button, icon_label, label
 from worker import DDRAGON
 

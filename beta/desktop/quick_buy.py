@@ -29,8 +29,13 @@ def load_templates(version, item_ids, cache=None):
         temp.write_bytes(data)
         temp.replace(path)
         return data
-    metadata = json.loads(read("items.json", "data/ru_RU/item.json"))
-    if metadata.get("version") != version or not isinstance(metadata.get("data"), dict):
+    try:
+        metadata = json.loads(read("items.json", "data/ru_RU/item.json"))
+    except (ValueError, UnicodeError):
+        (root / "items.json").unlink(missing_ok=True)
+        raise
+    if (not isinstance(metadata, dict) or metadata.get("version") != version
+            or not isinstance(metadata.get("data"), dict) or not metadata["data"]):
         (root / "items.json").unlink(missing_ok=True)
         raise ValueError("Invalid item catalog")
     sprites, templates, equivalent = {}, {}, set()
@@ -94,7 +99,7 @@ def detect_item(image, templates):
         patch = cv2.cvtColor(rgb[max(0,y-edge):min(h,y+edge+1), max(0,x-edge):min(w,x+edge+1)], cv2.COLOR_RGB2GRAY)
         if patch.shape != (edge*2+1, edge*2+1):
             continue
-        def score(source, sizes):
+        def score(source, sizes, patch=patch, edge=edge, radius=radius):
             best = -1.
             for size in sizes:
                 icon = cv2.resize(source, (size, size), interpolation=cv2.INTER_AREA)
@@ -152,6 +157,10 @@ class QuickBuyReader:
         if context != self.context:
             self.context, self.candidate = context, None
             self.status = {"state": "searching" if rect else "inactive", "source": "screen"}
+            self.after = 0
+        if self.candidate is not None and now-self.seen > 2.5:
+            self.status = {"state": "searching", "source": "screen"}
+            self.candidate = None
         if version != self.version:
             self.version, self.templates = version, None
         if self.job and self.job[2].done():
@@ -165,15 +174,13 @@ class QuickBuyReader:
                     self.status = {"state": "searching", "source": "screen"}
                     if result and result["item"] == self.candidate:
                         self.status = dict(result, state="ready")
-                        self.seen = now
+                    self.seen = now
                     self.candidate = result["item"] if result else None
-            except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError):
+            except (OSError, ValueError, KeyError, TypeError, RuntimeError, ImportError, AttributeError):
                 if requested == context or kind == "templates" and requested == version:
+                    self.candidate = None
                     self.status = {"state": "unavailable", "source": "screen"}
-                    self.after = now+15
-        if self.status.get("state") == "ready" and now-self.seen > 2.5:
-            self.status = {"state": "searching", "source": "screen"}
-            self.candidate = None
+                    self.after = now + (15 if kind == "templates" else 1)
         if rect and not self.job and now >= self.after:
             if self.templates is None:
                 self.status = {"state": "loading_templates", "source": "screen"}
@@ -187,15 +194,17 @@ class QuickBuyReader:
         self.executor.shutdown(wait=False, cancel_futures=True)
 
 
-def remaining_price(item_id, owned, items):
+def remaining_price(item_id, owned, items, *, credited=None):
     """Credit each actually owned recipe component at most once."""
     from collections import Counter
     bag = Counter(map(str, owned))
+    consumed = []
     def cost(key, path=(), component=False):
         if key in path:
             raise ValueError("Cyclic recipe")
         if component and bag[key]:
             bag[key] -= 1
+            consumed.append(key)
             return 0
         item = items.get(key, {})
         total = item.get("g", (item.get("gold") or {}).get("total"))
@@ -209,6 +218,9 @@ def remaining_price(item_id, owned, items):
             raise ValueError("Invalid component prices")
         return total-child_total+sum(cost(str(k), (*path,key), True) for k in parts)
     try:
-        return cost(str(item_id))
+        result = cost(str(item_id))
+        if credited is not None:
+            credited.extend(consumed)
+        return result
     except (ValueError, TypeError):
         return None

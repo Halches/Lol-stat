@@ -22,6 +22,7 @@ CAPABILITIES = {
     "Пок издалека": "Ashe Corki Ezreal Jayce Jhin Karma KogMaw Lux Nidalee Varus Velkoz Xerath Ziggs Zoe",
     "Защита керри": "Alistar Braum Galio Janna Karma Lulu Milio Morgana Poppy Renata "
                     "Shen TahmKench Taric Thresh Zilean",
+    "Осада": "Caitlyn Heimerdinger Janna Jayce Jinx Lux Tristana Varus Ziggs Zoe",
     "Зачистка волн": "Anivia AurelionSol Azir Hwei Karthus Lissandra Malzahar Orianna "
                     "Sivir Taliyah Viktor Xayah Ziggs",
 }
@@ -115,6 +116,19 @@ def describe_profile(raw, champion_id, role):
     if reviewed_role and len(result["tags"]) < 2 and not any(tag["label"] == PLAYER_LABELS["N4"] for tag in result["tags"]):
         result["tags"].append({"label": f"На роли · {len(reviewed_role)}", "tone": "champion",
                                "detail": f"На назначенной роли сыграно {len(reviewed_role)} из {len(games)} матчей выборки."})
+    for field, caption, threshold in (("cs", "Фарм", 7), ("vis", "Обзор", 1)):
+        if (role == "UTILITY") != (field == "vis"):
+            continue
+        sample = [g for g in reviewed_role if type(g.get(field)) in (int, float)
+                  and type(g.get("gid")) is int and g["dur"] >= 900]
+        if len(sample) >= 3:
+            games_above = [g for g in sample if g[field]*60/g["dur"] >= threshold]
+            result["tags"].insert(0, dict(label=f"{caption} ≥ {threshold} · {len(games_above)}/{len(sample)}",
+                detail=f"{caption} в минуту не ниже {threshold} в {len(games_above)} из {len(sample)} игр от 15 минут.",
+                tone="champion", matches=[f"EUW1_{g['gid']}" for g in games_above]))
+    for tag in result["tags"]:
+        tag["detail"] += (f" · Solo/Duo, последние {len(games)} игр из загруженных 20. "
+                          f"На текущей позиции — {len(reviewed_role)}.")
     return result
 
 

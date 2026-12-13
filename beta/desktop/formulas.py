@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QDoubleSpinBox,
+from PySide6.QtWidgets import (QWidget, QGridLayout, QDoubleSpinBox,
                                QStackedWidget, QLabel, QComboBox, QSizePolicy)
 from . import game_formulas as f
 from .defense_advice import SECTIONS, STAT_NAMES

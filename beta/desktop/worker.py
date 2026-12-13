@@ -23,18 +23,20 @@ import core
 import lcu
 import rune_catalog
 from desktop.task_queue import QueueExecutor
+from desktop.coach_data import comparison_points, eligible, load_review, matchup
+from desktop.rune_guard import account_id
 from desktop.build_compatibility import check_build, normalize_patch
 from desktop.riot_recommendations import from_pages
 
 if __package__:
     from .draft_analysis import DraftProfiles, team_capabilities
-    from .draft_stats import DraftStats, SUGGESTION_LIMIT
+    from .draft_stats import DraftStats, SUGGESTION_LIMIT as SUGGESTION_LIMIT
     from .extra_builds import SOURCE_ERRORS, lane_opponent, load_specials, situational_items, special_options, uncommon_build
     from .home_data import PAGE_SIZE, RankHistory, read_home
     from .profile_memory import ProfileMemory
 else:
     from draft_analysis import DraftProfiles, team_capabilities
-    from draft_stats import DraftStats, SUGGESTION_LIMIT
+    from draft_stats import DraftStats, SUGGESTION_LIMIT as SUGGESTION_LIMIT
     from extra_builds import SOURCE_ERRORS, lane_opponent, load_specials, situational_items, special_options, uncommon_build
     from home_data import PAGE_SIZE, RankHistory, read_home
     from profile_memory import ProfileMemory
@@ -321,6 +323,7 @@ def game_process_running():
 class Companion:
     def __init__(self, client=None, *, profile_memory=None):
         self.lcu = client or lcu.LCU()
+        self.rune_guard = None
         self.voice_context = {}
         self.voice_current_read = False
         self.catalog = read_catalog()
@@ -372,6 +375,8 @@ class Companion:
         self.history_limit = PAGE_SIZE
         self.history_after = 0
         self.history_connection = None
+        self.coach_job = self.coach_target = None
+        self.coach_retry = {}
         self.history_job = None
         self.history_failed = False
         self.catalog_after = 0
@@ -454,7 +459,7 @@ class Companion:
             role = card.get("manualRole") or card.get("effectiveRole") or role
         if not draft["me"] or not role or not cid:
             return None
-        return (draft["me"], role, cid, game_id), draft["locked"]
+        return (draft["me"], role, cid, game_id), bool(draft["locked"] and own.get("championId"))
 
     def snapshot(self, *, home=False, role_change=None, history_limit=None, refresh_connection=False):
         now = time.monotonic()
@@ -478,6 +483,11 @@ class Companion:
                 self.history_limit = history_limit
                 self.history_after = 0
             self.update_latest_match(now, is_home)
+            if self.profile_memory and is_home and self.euw and not self.profile_cached:
+                self.update_reviews(now)
+            snapshot["analysisPending"] = bool(self.coach_job)
+            snapshot["analysisUnavailable"] = [mid for (key, mid), deadline in self.coach_retry.items()
+                                               if key == (self.home_profile or {}).get("_accountKey") and deadline > now]
             profile = self.home_profile if is_home else None
             if profile is not None:
                 profile = {key: value for key, value in profile.items() if key != "_accountKey"}
@@ -509,6 +519,37 @@ class Companion:
             self.history_after = now + 30
             self.history_job = connection, self.context_executor.submit(self.read_home_profile, copy(self.lcu),
                                                                         self.history_limit)
+
+    def update_reviews(self, now):
+        profile = self.home_profile or {}
+        account = profile.get("_accountKey")
+        if not account:
+            return
+        rows = profile["matches"]
+        if self.coach_job:
+            key, match_id, future = self.coach_job
+            if not future.done():
+                return
+            self.coach_job = None
+            try:
+                result = future.result()
+            except (CancelledError, *SOURCE_ERRORS):
+                result = None
+            if key == account and result:
+                rows = [dict(row, review=result) if row["id"] == match_id else row for row in rows]
+                self.home_profile = dict(profile, matches=rows)
+                self.profile_memory.save(self.home_profile)
+                self.coach_retry.pop((key, match_id), None)
+            else:
+                self.coach_retry[key, match_id] = now + 120
+        ranked = [r for r in rows if eligible(r)]
+        candidates = [r for r in ranked if r["id"] == self.coach_target] + ranked[:20]
+        for row in candidates:
+            if row.get("review") or now < self.coach_retry.get((account, row["id"]), 0):
+                continue
+            job = self.context_executor.submit(load_review, copy(self.lcu), account, row, self.catalog)
+            self.coach_job = account, row["id"], job
+            break
 
     def connection_state(self):
         has_profile = bool(self.home_profile and self.home_profile.get("profile"))
@@ -543,6 +584,11 @@ class Companion:
             profile = dict(profile, matches=sorted(matches.values(), key=lambda row: row["playedAt"], reverse=True),
                            historyAvailable=profile["historyAvailable"] or previous["historyAvailable"],
                            historyHasMore=profile["historyHasMore"] or previous["historyHasMore"])
+        if previous and previous.get("_accountKey") == profile.get("_accountKey"):
+            known = {row["id"]: row["review"] for row in previous["matches"] if row.get("review")}
+            if known:
+                profile = dict(profile, matches=[dict(row, review=known[row["id"]]) if row["id"] in known else row
+                                                 for row in profile["matches"]])
         self.home_profile = profile
         self.profile_cached = False
         self.home_profile = dict(profile,savedAt=int(time.time()))
@@ -834,6 +880,17 @@ class Companion:
             self.clear_build()
             return {"phase": "pick", "build": None, "matchId": None, "draft": roster}
         key, locked = target
+        opposite = lane_opponent(roster, key[1])
+        if self.home_profile and not self.profile_cached:
+            try:
+                account = account_id(self.lcu)
+            except SOURCE_ERRORS:
+                account = None
+            if account and account == self.home_profile.get("_accountKey"):
+                roster["profileConfirmed"] = True
+                roster["comparisonPoints"] = comparison_points(self.home_profile["matches"], self.queue_id, key[1])
+                roster["personal"] = matchup(self.home_profile["matches"], key[0], opposite, self.queue_id, key[1])
+                roster["versus"] = self.catalog["names"].get(opposite, opposite)
         if key != self.build_key or self.build_patch != self.catalog["patch"]:
             self.clear_build()
             self.build_key, self.retry_at = key, 0
@@ -858,7 +915,13 @@ class Companion:
             phase = "loading"
         else:
             phase = "no_build"
-        return {"phase": phase,
+        protection = {}
+        if locked and self.rune_guard and key[3]:
+            try:
+                protection = self.rune_guard.inspect(self.lcu, key)
+            except SOURCE_ERRORS:
+                protection = {"state": "unknown"}
+        return {"phase": phase, "runeGuard": protection,
                 "build": next(iter(options.values()), None), "buildOptions": options, "locked": locked,
                 "draftKey": list(key), "matchId": None, "draft": roster,
                 "situationalItems": situational_items(self.catalog, key[0], roster["enemies"])}
@@ -886,6 +949,7 @@ class Companion:
         return {"phase": "ended" if phase in ENDED else "game",
                 "build": next(iter(options.values()), None), "buildOptions": options, "matchId": self.finished,
                 "draftKey": list(self.build_key) if same_match else None,
+                "comparisonPoints": (self.build_roster or {}).get("comparisonPoints", {}) if same_match else {},
                 "postGameReady": phase in {"PreEndOfGame", "EndOfGame"}}
 
     def available_builds(self):
@@ -898,7 +962,10 @@ class Companion:
         return public_builds(self.available_builds(), self.catalog, champion=key[0], role=key[1],
                              game_patch=self.game_patch, revisions=True)
 
-    def export(self, supplied, choice=None, spells_only=False, *, revision=None):
+    def export(self, supplied, choice=None, spells_only=False, *, revision=None, selected_parts=None, restore=None):
+        parts = selected_parts if selected_parts is not None else (("spells",) if spells_only else ("runes", "items"))
+        if not parts or any(p not in ("runes", "spells", "items") for p in parts):
+            return {"results": ["Нет выбранных частей сборки."]}
         builds = self.available_builds()
         if not builds or not self.build_key or supplied != list(self.build_key):
             return {"results": ["Сборка уже сменилась. Проверьте драфт."]}
@@ -925,6 +992,7 @@ class Companion:
             game = flow.get("gameData") or {}
             game_id = game.get("gameId")
             if (flow.get("phase") != "ChampSelect" or (game.get("queue") or {}).get("id") not in SUPPORTED_QUEUES
+                    or (game.get("queue") or {}).get("id") != current["gameData"]["queue"]["id"]
                     or type(key[3]) is not int or key[3] <= 0):
                 return None, False
             draft = self.query_draft() or {}
@@ -944,7 +1012,7 @@ class Companion:
             if (self.lcu.port, self.lcu.token) != connection:
                 return None, False
             target = self.draft_target(draft, game_id=game_id)
-            if not target or target[0] != key:
+            if not target or target[0] != key or draft.get("mapId") not in (None, 11):
                 return None, False
             return draft, target[1]
 
@@ -962,41 +1030,63 @@ class Companion:
             return {"results": ["Не удалось подтвердить исходный драфт. Проверьте клиент LoL."]}
         if not locked:
             return {"results": ["Сначала зафиксируйте этого чемпиона."]}
+        if selected_parts and not restore and (not revision or draft.get("mapId") not in (None, 11)):
+            return {"results": ["Автоимпорт отменён. Не удалось подтвердить сборку или карту."]}
         version_client = copy(self.lcu)
         game_patch = read_game_patch(version_client)
         if (self.lcu.port, self.lcu.token) != connection:
             return {"results": ["Подключение к клиенту LoL изменилось. Проверьте текущий драфт."]}
         if (version_client.port, version_client.token) == connection:
             self.remember_game_patch(connection, game_patch)
-        parts = ('spells',) if spells_only else ('runes', 'items')
+        if selected_parts and not restore and (not normalize_patch(build.get("patch")) or not self.game_patch):
+            return {"results": ["Патч не подтверждён. Проверьте сборку и примените её вручную."]}
         compatibility = check_build(catalog, build, champion=key[0], role=key[1], parts=parts,
                                     game_patch=self.game_patch)
 
         def denied(part):
             title = {'runes': 'Руны', 'items': 'Предметы', 'spells': 'Заклинания'}[part]
             return title + ': ' + ' '.join(compatibility['parts'][part]['errors'])
-        if spells_only:
-            if not compatibility['parts']['spells']['ok']:
-                return {'results': [denied('spells')], 'compatibility': compatibility}
-            if not build["spellNames"]:
-                return {"results": ["Источнику не удалось подтвердить пару заклинаний."]}
-            try:
-                applied = self.lcu.set_spells(*build["spells"], draft_session=confirmed_draft)
-            except SOURCE_ERRORS:
-                applied = False
-            return {"results": ["Заклинания применены" if applied else "Заклинания не применены"],
-                    'compatibility': compatibility}
-        variant = build.get("variant") or {}
         results = []
-        if not compatibility['parts']['runes']['ok']:
-            results.append(denied('runes'))
-        elif build.get("canImportRunes", True):
-            try:
-                runes = self.lcu.set_runes(key[0], variant["prim"], variant["sec"], variant["perks"],
-                                          variant["shards"], draft_session=confirmed_draft)
-            except SOURCE_ERRORS:
+        if "spells" in parts:
+            if not compatibility["parts"]["spells"]["ok"]:
+                results.append(denied("spells"))
+            elif not build.get("spellNames"):
+                results.append("Источнику не удалось подтвердить пару заклинаний.")
+            else:
+                try:
+                    applied = self.lcu.set_spells(*build["spells"], draft_session=confirmed_draft)
+                except SOURCE_ERRORS:
+                    applied = False
+                results.append("Заклинания применены" if applied else "Заклинания не применены")
+        if "runes" in parts:
+            if restore and self.rune_guard and restore in ("before", "selected"):
+                saved = (self.rune_guard.open(self.lcu, key) or {}).get(restore)
+                if not saved or not confirmed_draft() or not self.game_patch:
+                    return {"results": ["Нет подтверждённой копии для этого драфта."]}
+                runes = self.lcu.set_runes(saved["name"].removeprefix("LoL Helper: "), saved["primary"], saved["secondary"],
+                                          saved["ids"][:6], saved["ids"][6:], draft_session=confirmed_draft)
+                if runes:
+                    self.rune_guard.save(dict(self.rune_guard.saved, selected=saved))
+                return {"results": ["Страница восстановлена" if runes else "Не удалось восстановить страницу."]}
+            if not compatibility["parts"]["runes"]["ok"]:
+                results.append(denied("runes"))
+            elif build.get("canImportRunes", True):
+                variant = build["variant"]
                 runes = False
-            results.append("Руны применены" if runes else "Руны не применены")
+                try:
+                    if self.rune_guard and not self.rune_guard.capture(self.lcu, key):
+                        results.append("Не удалось проверить страницу перед импортом.")
+                    else:
+                        runes = self.lcu.set_runes(key[0], variant["prim"], variant["sec"], variant["perks"],
+                                                  variant["shards"], draft_session=confirmed_draft)
+                        if runes and self.rune_guard:
+                            self.rune_guard.remember(key, variant)
+                except SOURCE_ERRORS:
+                    if runes:
+                        results.append("Не удалось сохранить копию рун.")
+                results.append("Руны применены" if runes else "Руны не применены")
+        if "items" not in parts:
+            return {"results": results, "compatibility": compatibility}
         if not compatibility['parts']['items']['ok']:
             results.append(denied('items'))
             return {'results': results, 'compatibility': compatibility}
@@ -1013,7 +1103,8 @@ class Companion:
             results.append("Набор предметов сохранён, но приоритет в магазине не применён. Повторите импорт.")
         else:
             results.append("Набор предметов не добавлен")
-        return {"results": results, 'compatibility': compatibility}
+        return {"results": results, "compatibility": compatibility, "itemsSaved": bool(items) or
+                getattr(self.lcu, "items_saved", False) is True}
 
 
 def build_revision(build):

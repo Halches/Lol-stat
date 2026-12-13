@@ -52,8 +52,8 @@ class BuildChoice(QComboBox):
             return
         self.entries = entries
         self.clear()
-        for key, title, _opponent, champion, version, rank, rate, sample, items, source in entries:
-            rank = rank if key.startswith("pro:") else None
+        for key, title, _opponent, champion, version, pro_rank, rate, sample, items, source in entries:
+            rank = pro_rank if key.startswith("pro:") else None
             label = f"{rank['label']} · {title}" if rank else title
             self.addItem(label, key)
             detail = source

@@ -38,8 +38,9 @@ class ShopImportTests(unittest.TestCase):
         self.assertEqual(first['title'], 'LoL Helper: Ари: винрейт')
         self.assertNotEqual(first['uid'], self.old['uid'])
         self.assertEqual(second['title'], 'LoL Helper: Ари: популярная')
-        self.assertEqual(personal, [dict(self.personal, sortrank=2), dict(self.old, sortrank=3), dict(self.other, sortrank=4)])
-        self.assertEqual([p['sortrank'] for p in self.collection['itemSets']], [0, 1, 2, 3, 4])
+        self.assertEqual(personal, [self.personal, self.old, self.other])
+        self.assertGreater(first['sortrank'], second['sortrank'])
+        self.assertGreater(second['sortrank'], max(p['sortrank'] for p in personal))
         self.assertEqual(self.calls, ['GET', 'PUT', 'GET'])
         self.assertEqual(self.collection['timestamp'], 42)
         self.calls.clear()
@@ -86,7 +87,7 @@ class ShopImportTests(unittest.TestCase):
         self.assertEqual([first['title'], second['title']], ['LoL Helper: Джин: лучший винрейт',
                                                             'LoL Helper: Джин: популярная'])
         self.assertEqual(first['associatedMaps'], [12])
-        self.assertEqual(saved_personal, [dict(page, sortrank=i) for i, page in enumerate(personal, start=2)])
+        self.assertEqual(saved_personal, personal)
         self.calls.clear()
         self.assertTrue(self.client.set_items(7, 202, builds, None, 12))
         self.assertEqual(self.calls, ['GET'])
@@ -99,8 +100,46 @@ class ShopImportTests(unittest.TestCase):
 
         self.assertTrue(self.client.set_items(7, 103, self.builds, None))
 
-        self.assertEqual(self.collection['itemSets'][2:],
-                         [dict(page, sortrank=i) for i, page in enumerate(personal, start=2)])
+        self.assertEqual(self.collection['itemSets'][2:], personal)
+
+    def test_selected_page_survives_client_sort_and_higher_external_priorities(self):
+        other = [dict(self.personal, uid=str(i), sortrank=rank) for i, rank in
+                 enumerate((10088, 10005, 10003, 10002, 10002, 10000, 0))]
+        self.collection['itemSets'] = copy.deepcopy(other)
+        original = self.client.call
+        def client(path, method='GET', body=None):
+            result = original(path, method, body)
+            if method == 'PUT':
+                self.collection['itemSets'].sort(key=lambda p: p['sortrank'], reverse=True)
+            return result
+        self.client.call = client
+        self.assertTrue(self.client.set_items(7, 103, self.builds, None))
+        first, second, *personal = self.collection['itemSets']
+        self.assertEqual(first['title'], 'LoL Helper: Ари: винрейт')
+        self.assertEqual(personal, other)
+        self.assertGreater(second['sortrank'], other[0]['sortrank'])
+        self.collection['itemSets'].insert(0, dict(self.other, uid='external', sortrank=first['sortrank'] + 1))
+        self.assertTrue(self.client.set_items(7, 103, self.builds, None))
+        self.assertEqual(self.collection['itemSets'][0]['uid'], first['uid'])
+        self.assertGreater(self.collection['itemSets'][1]['sortrank'], self.collection['itemSets'][2]['sortrank'])
+        self.calls.clear()
+        self.assertTrue(self.client.set_items(7, 103, self.builds, None))
+        self.assertEqual(self.calls, ['GET'])
+
+    def test_file_export_delay_never_repeats_the_collection_write(self):
+        from unittest.mock import patch
+        self.client._prioritize_shop_items.side_effect = [False, True]
+        with patch("lcu.time.sleep"):
+            self.assertTrue(self.client.set_items(7, 103, self.builds, None))
+        self.assertEqual(self.calls.count("PUT"), 1)
+        self.assertEqual(self.client._prioritize_shop_items.call_count, 2)
+
+    def test_client_block_metadata_stays_on_unchanged_collection(self):
+        self.assertTrue(self.client.set_items(7, 103, self.builds, None))
+        self.collection['itemSets'][0]['blocks'][0].update(hideIfSummonerSpell='', showIfSummonerSpell='')
+        self.calls.clear()
+        self.assertTrue(self.client.set_items(7, 103, self.builds, None))
+        self.assertEqual(self.calls, ['GET'])
 
     def test_first_import_into_empty_collection(self):
         self.collection['itemSets'] = []
@@ -163,7 +202,8 @@ class GameShopOrderTests(unittest.TestCase):
         self.assertEqual(first['map'], 'SR')
         self.assertEqual(first['blocks'][0]['items'], [{'id': '1056', 'count': 1}])
         self.assertEqual(moba.read_text(encoding='utf-8'), original)
-        self.assertEqual([p['sortrank'] for p in self.collection['itemSets']], [0, 1])
+        selected, other = self.collection['itemSets']
+        self.assertGreater(selected['sortrank'], other['sortrank'])
 
     def test_unchanged_import_repairs_priority_removed_by_client(self):
         self.assertTrue(self.client.set_items(7, 103, self.builds, None))

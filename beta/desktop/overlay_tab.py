@@ -48,12 +48,15 @@ class TabFrameFinder:
         self.anchor = None
         self.candidate = None
         self.last_seen = 0
+        self.started_at = None
         self.identities = {}
 
     def accept_observation(self, result, now):
         if result is None:
             if now - self.last_seen > IDENTITY_GRACE:
                 self.frame = None
+                self.anchor = self.candidate = None
+                self.identities.clear()
             return
         geometry = result["frame"] if isinstance(result, dict) else result
         if self.anchor is None or not same_geometry(self.anchor, geometry):
@@ -76,7 +79,8 @@ class TabFrameFinder:
                     self.identities = {k:v for k,v in self.identities.items() if k[0] != side}
                 resolved = []
                 visible = {value for value in column if value is not None}
-                for row,value in enumerate(column):
+                for row,observed in enumerate(column):
+                    value = observed
                     key = side,row
                     if value is not None:
                         self.identities[key] = value,now
@@ -103,16 +107,19 @@ class TabFrameFinder:
             self.anchor = self.candidate = None
             self.identities.clear()
             self.next_capture = monotonic() + .18  # Let the native Tab animation finish.
+        if self.frame is not None and monotonic() - self.last_seen > IDENTITY_GRACE:
+            self.accept_observation(None, monotonic())
         if self.job is not None and self.job[1].done():
             revision, job = self.job
             self.job = None
-            if revision == self.revision:
+            if revision == self.revision and (self.started_at is None or monotonic()-self.started_at <= IDENTITY_GRACE):
                 try:
                     self.accept_observation(job.result(), monotonic())
-                except (ImportError, OSError, ValueError, RuntimeError):
+                except (ImportError, OSError, ValueError, RuntimeError, KeyError, IndexError, TypeError):
                     self.accept_observation(None, monotonic())
         if rect and self.job is None and monotonic() >= self.next_capture:
-            self.next_capture = monotonic() + (.12 if self.frame is None else 1.0)
+            self.started_at = monotonic()
+            self.next_capture = monotonic() + (.12 if self.frame is None or self.candidate else .65)
             self.job = self.revision, self.executor.submit(capture_frame, rect, portraits, players)
         return self.frame
 

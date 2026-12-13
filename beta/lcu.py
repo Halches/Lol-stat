@@ -2,6 +2,7 @@
 import base64, json, os, re, ssl, subprocess, urllib.parse, urllib.request
 import uuid
 import tempfile
+import time
 from pathlib import Path
 import profile_ranks
 import rune_catalog
@@ -9,6 +10,7 @@ import rune_catalog
 CTX = ssl.create_default_context()
 CTX.check_hostname = False
 CTX.verify_mode = ssl.CERT_NONE   # у клиента и игры самоподписанный сертификат riotgames на 127.0.0.1
+LOCAL_CLIENT = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=CTX))
 
 
 def _req(url, method='GET', body=None, auth=None, timeout=2):
@@ -17,7 +19,7 @@ def _req(url, method='GET', body=None, auth=None, timeout=2):
     r.add_header('Accept', 'application/json')
     if data is not None: r.add_header('Content-Type', 'application/json')
     if auth: r.add_header('Authorization', 'Basic ' + base64.b64encode(f'riot:{auth}'.encode()).decode())
-    with urllib.request.urlopen(r, context=CTX, timeout=timeout) as f:
+    with LOCAL_CLIENT.open(r, timeout=timeout) as f:
         raw = f.read()
         if f.headers.get_content_type().startswith('image/'): return raw
         return json.loads(raw) if raw else None
@@ -73,6 +75,10 @@ class LCU:
             try: msg = json.loads(e.read() or b'{}').get('message', '')
             except Exception: msg = ''
             self.last_error = f'{method} {path.split("?")[0]}: {e.code} {msg}'.strip()
+            if e.code == 401:
+                # После перезапуска клиента порт иногда сохраняется, а авторизация меняется.
+                # Повторно ищем клиент только при следующем обращении. Запись не повторяем.
+                self.port = self.token = None
             if e.code == 404 and method == 'GET': return None
             raise
         except Exception as e:
@@ -158,6 +164,7 @@ class LCU:
             out.append({'win': bool(st.get('win')), 'champ': p.get('championId'), 'k': st.get('kills', 0), 'd': st.get('deaths', 0),
                         'a': st.get('assists', 0), 'q': g.get('queueId'), 't': g.get('gameCreation', 0),
                         'lane': ((p.get('timeline') or {}).get('lane') or ''), 'role': ((p.get('timeline') or {}).get('role') or ''),
+                        'remake': bool(st.get('gameEndedInEarlySurrender')), 'visionScore': st.get('visionScore'),
                         'gid': g.get('gameId'), 'dur': g.get('gameDuration') or 0,
                         'cs': st.get('totalMinionsKilled', 0) + st.get('neutralMinionsKilled', 0),
                         'dmg': st.get('totalDamageDealtToChampions', 0), 'vis': st.get('visionScore', 0), 'gold': st.get('goldEarned', 0),
@@ -410,8 +417,8 @@ class LCU:
                         or [(block.get('type'), block.get('items')) for block in blocks]
                            != [(block['type'], block['items']) for block in source['blocks']]):
                     continue
-                # Игра сортирует приоритетные наборы по убыванию. LCU использует
-                # другой порядок и при экспорте даёт обычным наборам ранг до 9999.
+                # Экспортированные клиентом файлы имеют отдельный приоритет,
+                # поэтому одного sortrank в сохранённой коллекции недостаточно.
                 rank = 2147483647 - slot
                 if page.get('priority') is not True or page.get('sortrank') != rank:
                     page.update(priority=True, sortrank=rank)
@@ -425,14 +432,29 @@ class LCU:
                     finally:
                         if temporary is not None:
                             temporary.unlink(missing_ok=True)
-                found.add(page['uid'])
+                verified = json.loads(file.read_text(encoding='utf-8-sig'))
+                if verified == page:
+                    found.add(page['uid'])
             if found != set(expected):
                 self.last_error = 'наборы сохранены, но клиент не создал все актуальные файлы магазина'
                 return False
+            self.last_error = ''
             return True
         except (OSError, ValueError) as error:
             self.last_error = f'наборы сохранены, но приоритет в магазине не применён: {error}'
             return False
+
+    def _wait_for_shop(self, imported, draft_session):
+        """Клиент создаёт файлы магазина после ответа LCU. Повторная запись коллекции не нужна."""
+        if self._prioritize_shop_items(imported):
+            return True
+        for delay in (.08, .18, .35):
+            time.sleep(delay)
+            if draft_session is not None and not draft_session():
+                return False
+            if self._prioritize_shop_items(imported):
+                return True
+        return False
 
     def set_items(self, summoner_id, champ_id, title, blocks, map_id=11, *, draft_session=None):
         """Наборы предметов в магазине для чемпиона. blocks: [(название, [id предметов])]; несколько наборов — title=[(название, blocks)]."""
@@ -453,17 +475,15 @@ class LCU:
             self.last_error = 'клиент не отдал список наборов предметов'
             return False
 
-        # Одинаковые ранги встречаются у старых страниц. При равенстве сохраняем порядок клиента.
-        ordered = sorted(pages, key=lambda p: p['sortrank'] if type(p.get('sortrank')) is int else 0)
         incoming = [(title, blocks)] if isinstance(title, str) else list(title)
         champ_id = int(champ_id)
         # Постоянные слоты заменяем. Старые автосборки текущего чемпиона могут иметь другие UID.
         slot_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, f'LoLHelper/item-sets/{summoner_id}/{i}'))
                     for i in range(max(2, len(incoming)))]
-        owned = {page['uid']: page for page in ordered if page.get('uid') in slot_ids}
+        owned = {page['uid']: page for page in pages if page.get('uid') in slot_ids}
         personal_pages = []
         seen_by_uid = {}
-        for page in ordered:
+        for page in pages:
             uid = page.get('uid')
             if uid in slot_ids or self._legacy_helper_item_set(page, champ_id):
                 continue
@@ -475,6 +495,15 @@ class LCU:
                     continue
                 seen.append(content)
             personal_pages.append(page)
+        # Сохранённые наборы клиента упорядочены по убыванию sortrank.
+        # Ноль отправлял нашу страницу в конец после сортировки. Оставляем
+        # личным и сторонним страницам их приоритеты и взаимный порядок.
+        highest = max((page['sortrank'] for page in personal_pages
+                       if type(page.get('sortrank')) is int), default=0)
+        first_rank = max(100000, highest + len(incoming))
+        if first_rank > 2147483647:
+            self.last_error = 'недостаточно свободных приоритетов для первой страницы'
+            return False
         imported = []
         for slot, (name, groups) in enumerate(incoming):
             item_blocks = [{'type': label, 'items': [{'id': str(i), 'count': 1} for i in items]}
@@ -483,24 +512,31 @@ class LCU:
                 self.last_error = 'в наборе нет предметов'
                 return False
             previous = owned.get(slot_ids[slot], {})
+            # LCU добавляет условия показа блоков. Если содержимое прежнее,
+            # сохраняем эти поля и не перезаписываем коллекцию при каждом импорте.
+            old_blocks = previous.get('blocks')
+            if (previous.get('associatedChampions') == [champ_id] and isinstance(old_blocks, list)
+                    and len(old_blocks) == len(item_blocks)
+                    and all(isinstance(old, dict) and old.get('type') == new['type'] and old.get('items') == new['items']
+                            for old, new in zip(old_blocks, item_blocks))):
+                item_blocks = old_blocks
             # UID принадлежит позиции помощника, чтобы следующий импорт обновлял ту же страницу.
             imported.append({**previous, 'uid': slot_ids[slot],
                              'title': f'LoL Helper: {name}'[:75], 'associatedChampions': [champ_id],
                              'associatedMaps': [map_id] if map_id else [], 'type': 'custom', 'map': 'any', 'mode': 'any',
-                             'sortrank': slot, 'startedFrom': 'blank', 'blocks': item_blocks})
+                             'sortrank': first_rank - slot, 'startedFrom': 'blank', 'blocks': item_blocks})
         if not imported:
             self.last_error = 'нет наборов для импорта'
             return False
 
-        personal = [dict(page, sortrank=i) for i, page in enumerate(personal_pages, start=len(imported))]
-        updated = imported + personal
+        updated = imported + personal_pages
         try:
             if draft_session is not None and not draft_session():
                 self.last_error = 'драфт изменился во время импорта'
                 return False
             if pages == updated:
                 self.items_saved = True
-                return self._prioritize_shop_items(imported)
+                return self._wait_for_shop(imported, draft_session)
             self.call(path, 'PUT', dict(collection, itemSets=updated))
             saved = self.call(path)
         except Exception as error:
@@ -517,15 +553,18 @@ class LCU:
                 self.last_error = 'клиент не подтвердил порядок наборов предметов'
                 return False
             # Клиент может дополнить блоки полями для заклинаний. Сверяем содержимое магазина.
-            actual_blocks = [(b.get('type'), b.get('items')) for b in actual.get('blocks') or []]
+            if not isinstance(actual.get('blocks'), list) or not all(isinstance(b, dict) for b in actual['blocks']):
+                self.last_error = 'клиент вернул повреждённые блоки предметов'
+                return False
+            actual_blocks = [(b.get('type'), b.get('items')) for b in actual['blocks']]
             if actual_blocks != [(b['type'], b['items']) for b in expected['blocks']]:
                 self.last_error = 'предметы на сохранённой странице отличаются от выбранной сборки'
                 return False
         saved_personal = saved_pages[len(imported):]
-        if (len(saved_personal) != len(personal) or
+        if (len(saved_personal) != len(personal_pages) or
                 any(not isinstance(actual, dict) or any(actual.get(k) != v for k, v in original.items())
-                    for original, actual in zip(personal, saved_personal))):
+                    for original, actual in zip(personal_pages, saved_personal))):
             self.last_error = 'клиент не подтвердил сохранение личных наборов'
             return False
         self.items_saved = True
-        return self._prioritize_shop_items(imported)
+        return self._wait_for_shop(imported, draft_session)

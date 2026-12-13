@@ -1,7 +1,7 @@
 """Visual examples of the planned match overlays."""
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
 from textwrap import wrap
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
+from PySide6.QtGui import QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 from palette import BG, LINE_STRONG
 
@@ -34,6 +34,16 @@ def money(value):
     return f"{value:,}".replace(",", " ")
 
 
+def number(value, signed=False):
+    if value is None:
+        return "—"
+    return (f"{value:+.1f}" if signed and value else f"{value:.1f}").replace(".", ",")
+
+
+def fitted(value, width, size):
+    return QFontMetrics(hud_font(size)).elidedText(value, Qt.TextElideMode.ElideRight, int(width))
+
+
 def text(painter, value, rect, size=15, color=FOREGROUND, alignment=Qt.AlignmentFlag.AlignLeft):
     painter.setFont(hud_font(size))
     painter.setPen(color)
@@ -59,7 +69,7 @@ def trend(value):
 class SampleCard(QWidget):
     dimensions = {
         "metrics": (235, 134), "lane": (201, 58), "standings": (232, 339),
-        "purchase": (150, 58), "objectives": (185, 61), "tab": (254, 69),
+        "purchase": (235, 65), "objectives": (185, 61), "tab": (254, 69),
     }
 
     def __init__(self, _artwork, _catalog, *, kind, demo=False):
@@ -67,6 +77,7 @@ class SampleCard(QWidget):
         self.kind = kind
         self.theme = THEMES[DEFAULT_THEME]
         self.scale = 1
+        self.compact = False
         self.phase = 0
         self.frames = {}
         self.artwork = _artwork
@@ -85,13 +96,26 @@ class SampleCard(QWidget):
         self.updateGeometry()
         self.update()
 
+    def set_compact(self, compact):
+        if self.compact != compact:
+            self.compact = compact
+            self.updateGeometry()
+            self.update()
+
     def sizeHint(self):
         width, height = self.dimensions[self.kind]
         if getattr(self, "live_content", None):
             if self.live_content.get("visual") is not None:
                 width, height = self.dimensions[self.kind]
                 if self.kind == "metrics":
-                    width, height = 235, 160
+                    rank = self.live_content["visual"].get("rank")
+                    width, height = 235, 100 if self.compact else (190 if rank else 160)
+                if self.kind == "objectives" and self.live_content["visual"].get("alert"):
+                    width, height = 235, 54
+                if self.kind == "purchase" and self.live_content["visual"].get("components"):
+                    height += 21
+                if self.kind == "standings":
+                    height = 39 + 30 * len(self.live_content["visual"]["rows"])
             else:
                 width, height = 330, 42 + len(self.live_lines) * 23
         return QSize(round(width * self.scale), round(height * self.scale))
@@ -141,27 +165,51 @@ class SampleCard(QWidget):
             self.draw_standings(painter)
         elif self.kind == "metrics":
             self.icon(painter, data["champion"], 10, 8, 34)
-            text(painter, data["name"], (53, 8, 172, 30), 15)
-            rows = [("CS/мин", "—" if data["csMinute"] is None else str(data["csMinute"])),
-                    ("Наличные", money(data["gold"])), ("K / D / A", " / ".join(map(str,data["kda"]))),
-                    ("Уровень", str(data["level"]))]
-            for index, (name, value) in enumerate(rows):
+            rank = data.get("rank")
+            title = rank["name"] if rank else ""
+            text(painter, fitted(data["name"], 169, 15), (53, 5, 170, 21), 15)
+            subtitle = f"Сравнение · {title}" if rank else "Цель по фарму"
+            if rank and rank["state"] != "ready":
+                subtitle = f"{title} · " + ("загрузка" if rank["state"] == "loading" else "нет данных")
+            text(painter, subtitle, (53, 25, 170, 17), 11, MUTED)
+            goal = data.get("csTarget")
+            rows = [("CS/мин" + (f" · {number(goal)}" if goal else ""), number(data["csMinute"]), data.get("csDelta")),
+                    ("KDA" + (f" · {number(rank['kda'])}" if rank and rank.get("kda") is not None else ""),
+                     number(data.get("kdaRatio")), data.get("kdaDelta"))]
+            if not self.compact:
+                rows += [("Наличные", money(data["gold"]), None),
+                         (f"Ур. {data['level']} · У / С / П", " / ".join(map(str, data["kda"])), None)]
+            for index, (name, value, delta) in enumerate(rows):
                 y = 47 + index*26
                 if index % 2 == 0:
                     painter.fillRect(QRectF(8,y,219,25),alpha(self.theme.light,13))
                 text(painter,name,(13,y,100,25),13,MUTED)
-                text(painter,value,(109,y,111,25),16,FOREGROUND,Qt.AlignmentFlag.AlignRight)
+                text(painter,value,(109,y,55 if delta is not None else 111,25),16,FOREGROUND,Qt.AlignmentFlag.AlignRight)
+                if delta is not None:
+                    text(painter,number(delta, True),(165,y,55,25),14,trend(delta),Qt.AlignmentFlag.AlignRight)
+            if rank and not self.compact:
+                line = (f"За матч · {number(rank['cs'])} CS · {money(rank['gold'])} зол."
+                        if rank.get("games") else "Ожидаем данные ранга" if rank["state"] == "loading" else "Сравнение недоступно")
+                text(painter, line, (11, 155, 213, 25), 12, MUTED, Qt.AlignmentFlag.AlignHCenter)
         elif self.kind == "lane":
             self.icon(painter,data["champion"],10,9,40)
             text(painter,data["name"],(59,5,130,22),13)
             difference=data["difference"]
             text(painter,f"{difference:+.0f}",(59,27,130,25),19,trend(difference),Qt.AlignmentFlag.AlignRight)
         elif self.kind == "purchase":
-            self.icon(painter,str(data["item"]),10,9,40)
-            text(painter,"Не хватает",(59,6,87,19),11,MUTED)
-            text(painter,f"{data['price']:.0f}",(59,24,82,27),20,GOLD)
+            self.draw_purchase(painter, data)
         elif self.kind == "objectives":
             share=self.pixmap("objective-portraits")
+            alert = data.get("alert")
+            if alert:
+                index = alert["icon"]
+                if not share.isNull():
+                    w, h = share.width()/2, share.height()/2
+                    painter.drawPixmap(QRectF(9, 9, 36, 36), share, QRectF(index%2*w, index//2*h, w, h))
+                text(painter, alert["name"], (52, 6, 126, 42), 14)
+                seconds = alert["seconds"]
+                text(painter, f"{seconds//60}:{seconds%60:02}", (177, 6, 48, 42), 18, GOLD, Qt.AlignmentFlag.AlignRight)
+                return
             events=data["events"]
             dragon=next((e for e in reversed(events) if e["kind"]=="DragonKill"),None)
             upper=next((e for e in reversed(events) if e["kind"]!="DragonKill"),None)
@@ -182,7 +230,7 @@ class SampleCard(QWidget):
                     draw_comparison(painter,rect,self.theme,value)
 
     def draw_metrics(self, painter):
-        text(painter, "Ранг выше", (107, 4, 96, 22), 13, MUTED, Qt.AlignmentFlag.AlignRight)
+        text(painter, "Пример", (107, 4, 96, 22), 13, MUTED, Qt.AlignmentFlag.AlignRight)
         for i, (name, current, reference, direction) in enumerate(METRICS):
             y = 27 + i * 25
             if i % 2 == 0:
@@ -200,27 +248,41 @@ class SampleCard(QWidget):
 
     def draw_standings(self, painter):
         live = getattr(self, "live_content", None)
-        ranked = sorted(live["visual"]["rows"] if live and live.get("visual") else STANDINGS, key=lambda champion: champion[2], reverse=True)
+        visual = live.get("visual") if live else None
+        ranked = visual["rows"] if visual else STANDINGS
         if not ranked:
             return
-        highest_cost = max(1, ranked[0][2])
-        text(painter, "Стоимость предметов", (12, 6, 208, 21), 12, MUTED)
+        highest_cost = max(1, ranked[0][2] or 0)
+        title = "Предметы · обновление…" if visual and visual.get("stale") else "Стоимость предметов"
+        text(painter, title, (12, 6, 208, 21), 12, MUTED)
         for rank, (champion, name, cost, ally) in enumerate(ranked, 1):
             y = 31 + (rank - 1) * 30
             color = GOOD if ally else BAD
             painter.fillRect(QRectF(7, y, 218, 27), alpha(color, 31))
             painter.fillRect(QRectF(7, y, 2, 27), alpha(color, 164))
-            text(painter, str(rank), (11, y, 17, 27), 12, MUTED, Qt.AlignmentFlag.AlignRight)
+            text(painter, str(rank) if cost is not None else "—", (11, y, 17, 27), 12, MUTED, Qt.AlignmentFlag.AlignRight)
             self.icon(painter, champion, 35, y + 2, 23)
-            text(painter, name, (65, y + 1, 93, 18), 13)
-            text(painter, money(cost), (160, y + 1, 58, 18), 14, FOREGROUND, Qt.AlignmentFlag.AlignRight)
+            text(painter, fitted(name, 93, 13), (65, y + 1, 93, 18), 13)
+            text(painter, money(cost) if cost is not None else "—", (160, y + 1, 58, 18), 14,
+                 FOREGROUND if cost is not None else MUTED, Qt.AlignmentFlag.AlignRight)
+            if cost is None:
+                continue
             painter.fillRect(QRectF(65, y + 21, 153, 3), alpha(FOREGROUND, 33))
             painter.fillRect(QRectF(65, y + 21, 153 * cost / highest_cost, 3), alpha(color, 190))
 
-    def draw_purchase(self, painter):
-        self.icon(painter, "3089", 10, 9, 40)
-        text(painter, "До покупки", (59, 6, 80, 19), 12, MUTED)
-        text(painter, "640", (59, 24, 72, 27), 21, GOLD)
+    def draw_purchase(self, painter, data=None):
+        if data is None:
+            data = dict(item=3089, name="Смертельная шляпа Рабадона", price=640, progress=.72, source="draft")
+        self.icon(painter, str(data["item"]), 10, 12, 41)
+        text(painter, fitted(data["name"], 162, 13), (60, 5, 164, 21), 13)
+        label = "Сборка" if data["source"] == "draft" else "Магазин"
+        text(painter, label, (60, 25, 60, 22), 12, MUTED)
+        amount = f"Ещё {money(data['price'])}" if data["price"] else "Хватает"
+        text(painter, amount, (120, 24, 103, 23), 16, GOLD if data["price"] else GOOD, Qt.AlignmentFlag.AlignRight)
+        if data.get("components"):
+            text(painter, fitted("Есть · " + ", ".join(data["components"]), 211, 12), (11, 59, 213, 21), 12, MUTED)
+        painter.fillRect(QRectF(60, 51, 163, 4), alpha(FOREGROUND, 40))
+        painter.fillRect(QRectF(60, 51, 163 * data["progress"], 4), GOLD if data["price"] else GOOD)
 
     def draw_objectives(self, painter):
         share = self.pixmap("objective-portraits")
@@ -269,8 +331,15 @@ def draw_team_bar(painter, rect, theme, gold=None, own_left=True, caption=""):
     painter.fillRect(QRectF(stripe.left(), stripe.top(), split, stripe.height()), GOOD if own_left else BAD)
     painter.fillRect(QRectF(stripe.left() + split, stripe.top(), stripe.width() - split, stripe.height()), BAD if own_left else GOOD)
     difference = (gold[0] - gold[1]) * (1 if own_left else -1)
+    size = min(22, rect.height() * .57)
+    if caption and rect.width() > 380:
+        for edge, value, color in ((0, gold[0], GOOD if own_left else BAD), (1, gold[1], BAD if own_left else GOOD)):
+            text(painter, money(value), (rect.left()+14, rect.top(), rect.width()-28, rect.height()-8), size,
+                 color, Qt.AlignmentFlag.AlignRight if edge else Qt.AlignmentFlag.AlignLeft)
+        if rect.width() < size * 30:
+            caption = "Предметы · "
     text(painter, caption + f"{difference:+,}".replace(",", " "),
-         (rect.left(), rect.top(), rect.width(), rect.height() - 8), min(22, rect.height() * .57),
+         (rect.left(), rect.top(), rect.width(), rect.height() - 8), size,
          trend(difference), Qt.AlignmentFlag.AlignHCenter)
 
 
@@ -287,8 +356,12 @@ def draw_comparison(painter, rect, theme, value, own_left=True):
 class ScoreboardDecoration(QWidget):
     """Draw only the attached banner and the five badges in the native gutter."""
 
-    def __init__(self):
+    def __init__(self, artwork=None):
         super().__init__()
+        self.artwork = artwork
+        if artwork:
+            artwork.changed.connect(self.update)
+        self.extra = 0
         self.theme = THEMES[DEFAULT_THEME]
         self.rows = 0
         self.header = 0
@@ -296,13 +369,43 @@ class ScoreboardDecoration(QWidget):
         self.scale = 1
         self.live = None
 
+    def draw_lane(self, painter):
+        lane = self.live["lane"]
+        painter.save()
+        painter.scale(self.scale, self.scale)
+        width, height = self.width() / self.scale, self.extra / self.scale
+        center = width / 2
+        painter.fillRect(QRectF(0, 0, width, height), alpha(self.theme.base, 237))
+        for left, player in ((True, lane["me"]), (False, lane["opponent"])):
+            x = 10 if left else width - 37
+            if self.artwork and self.live.get("version"):
+                url = f"https://ddragon.leagueoflegends.com/cdn/{self.live['version']}/img/champion/{player['champion']}.png"
+                portrait = self.artwork.image(url)
+                if not portrait.isNull():
+                    painter.drawPixmap(QRectF(x, 4, 27, 27), portrait, QRectF(portrait.rect()))
+            side = "Ты" if left else "Соперник"
+            title = f"{side} · {player['name']}" if width >= 740 else side
+            if width >= 960:
+                title += f" · {money(player['items'])} зол."
+            space = center - 213
+            text(painter, fitted(title, space, 14), (44 if left else width-44-space, 0, space, height), 14,
+                 FOREGROUND, Qt.AlignmentFlag.AlignLeft if left else Qt.AlignmentFlag.AlignRight)
+        for x, name, key, span in ((-160, "Предметы", "items", 143), (-17, "CS", "cs", 80), (63, "Ур.", "level", 94)):
+            value = lane["delta"][key]
+            delta = "—" if value is None else f"{value:+}" if value else "0"
+            text(painter, f"{name}  {delta}", (center+x, 0, span, height), 15,
+                 trend(value or 0), Qt.AlignmentFlag.AlignHCenter)
+        painter.restore()
+
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-        draw_team_bar(painter, QRectF(0, 0, self.width(), self.bar), self.theme,
+        if self.extra and self.live and self.live.get("lane"):
+            self.draw_lane(painter)
+        draw_team_bar(painter, QRectF(0, self.extra, self.width(), self.bar), self.theme,
                       self.live["gold"] if self.live else None,
                       self.live["ownLeft"] if self.live else True,
-                      "Ваш перевес по предметам: " if self.live else "")
+                      "Предметы команд · " if self.live else "")
         step = self.rows / 5
         label_width = min(54 * self.scale, step)
         label_height = min(33 * self.scale, step * .74)

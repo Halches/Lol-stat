@@ -39,7 +39,7 @@ def schema():
         "endpoint": SOCKET_NAME,
         "instanceEndpointPattern": f"{SOCKET_NAME}-pid-<processId>",
         "capabilities": {"automaticControls": True, "typedInputs": True, "backgroundOperations": True,
-                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "draft", "build", "tasks", "recommendations", "updates", "overlays", "assistant"]},
+                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "draft", "build", "autoImport", "coach", "tasks", "recommendations", "updates", "overlays", "assistant"]},
         "transport": "Qt local socket, one UTF-8 JSON request and response per connection, each terminated by LF",
         "methods": {
             "describe": {"request": {"method": "describe"}, "result": "Protocol and live control catalog"},
@@ -60,6 +60,9 @@ def schema():
                        "result": "Scroll to a value within the reported range"},
             "window": {"request": {"method": "window", "window": "main", "operation": "restore"},
                        "result": "Read/restore/activate/minimize/resize/close an owned main window or dialog"},
+            "match_panel": {"request": {"method": "match_panel", "action": "history"},
+                            "result": "Журнал, справка, сводка или перезапуск упражнения",
+                            "actions": ["history", "guide", "pin", "hide", "restart"]},
             "overlay_position": {"request": {"method": "overlay_position", "overlay": "build", "x": 0.1, "y": 0.2},
                                  "result": "Set a draggable overlay position (0..1), or reset=true"},
         },
@@ -208,6 +211,13 @@ class AutomationServer(QObject):
                 return {"ok": True, "result": dict(self.identity(), data=result)}
             if method == "window":
                 return {"ok": True, "result": dict(self.identity(), **self.window_action(request))}
+            if method == "match_panel":
+                action = request.get("action")
+                if action not in ("history", "guide", "pin", "hide", "restart"):
+                    return failure("invalid_value", "Выберите history, guide, pin, hide или restart.")
+                if not self.window.overlays.command(action):
+                    return failure("control_disabled", "Нужны активное окно матча, доступные данные и включённая команда.")
+                return {"ok": True, "result": dict(self.identity(), data=self.window.overlays.details_state())}
             if method == "overlay_position":
                 self.overlay_position(request)
             elif method in ("click", "set", "select", "focus", "submit", "scroll"):
@@ -228,10 +238,16 @@ class AutomationServer(QObject):
                 from .connection import connection_view
             else:
                 from connection import connection_view
-            return dict(connection_view(self.window.snapshot), retryPending=getattr(self.window, "connection_retry_pending", False))
+            return dict(connection_view(self.window.snapshot),
+                        retryPending=bool(getattr(self.window, "connection_retry_pending", False)
+                                          or getattr(self.window, "connection_retry_running", False)))
         if name == "navigation":
             return {"page": self.window.home_page, "collapsed": self.window.navigation_collapsed(),
                     "automatic": not self.window.settings.contains("navigation/collapsed")}
+        if name == "coach":
+            return self.window.coach.model
+        if name == "autoImport":
+            return self.window.auto_import.state()
         if name == "profile":
             return {key: value for key, value in profile.items() if key != "matches"}
         if name == "summary":
@@ -284,7 +300,11 @@ class AutomationServer(QObject):
                                   "notes": r.notes, "url": r.url} for r in getattr(page, "releases", [])]}
         if name == "overlays":
             overlays = self.window.overlays
+            preferences = getattr(overlays, "preferences_model", None)
             return {"theme": getattr(overlays, "theme_id", None), "scale": getattr(overlays, "scale_percent", None),
+                    "settings": preferences.state() if preferences else {},
+                    "tools": overlays.details_state() if hasattr(overlays, "details_state") else {},
+                    "visible": {key: card.isVisible() for key, card in getattr(overlays, "cards", {}).items()},
                     "preview": getattr(overlays, "previewing", False),
                     "live": getattr(getattr(self.window, "live_feed", None), "contents", {}),
                     "tab": getattr(overlays, "tab_status", {"state": "hidden"}),
@@ -330,13 +350,18 @@ class AutomationServer(QObject):
         if not isinstance(key, str) or key not in cards:
             raise UIError("unknown_control", "Choose a draggable overlay from read model=overlays.")
         card = cards[key]
+        remember = getattr(getattr(self.window.overlays, "preferences_model", None), "remember_move", None)
         if request.get("reset") is True:
-            card.position = None
+            if remember:
+                remember(card)
             card.settings.remove(card.position_key)
+            card.restore_position()
         else:
             x, y = numeric(request.get("x")), numeric(request.get("y"))
             if not 0 <= x <= 1 or not 0 <= y <= 1:
                 raise UIError("invalid_value", "Overlay coordinates must be within 0..1.")
+            if remember:
+                remember(card)
             card.position = (x, y)
             card.settings.setValue(card.position_key, [x, y])
         card.settings.sync()
