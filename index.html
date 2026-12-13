@@ -4,7 +4,7 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Forum&family=Fira+Sans+Condensed:wght@500;600;700&family=Golos+Text:wght@400;500;600&display=swap">
 <style>
-/* Layout: one column "scouting report" — header with rank plates, player tabs, summary strip, coach notes, tables, then expandable match log */
+/* Layout: one column postgame report — header with rank plates, player tabs, summary strip, coach notes, tables, then expandable match log */
 :root{--f-h:"Forum",Georgia,serif;--f-disp:"Fira Sans Condensed","Arial Narrow",system-ui,sans-serif;--f-body:"Golos Text",system-ui,-apple-system,"Segoe UI",sans-serif;--bg:#06101c;--glow:#0f2236;--panel:#0b1a2a;--panel2:#14283c;--line:#1f3347;--ink:#e8dfcc;--muted:#8c9bab;--gold:#c8aa6e;--win:#0ac8b9;--loss:#e2584e;--warn:#e8a33d;--ally:#4fb3ff;--xp:var(--ally);--blue:var(--ally);--red:var(--loss);--good:var(--win);--bad:var(--loss);--winbg:color-mix(in srgb,var(--win) 12%,transparent);--lossbg:color-mix(in srgb,var(--loss) 12%,transparent);color-scheme:dark}
 :root{--bg:#06101c;--glow:#0f2236;--panel:#0b1a2a;--panel2:#14283c;--line:#1f3347;--ink:#e8dfcc;--muted:#8c9bab;--gold:#c8aa6e;--win:#0ac8b9;--loss:#e2584e;--warn:#e8a33d;--ally:#4fb3ff;--xp:var(--ally);--blue:var(--ally);--red:var(--loss);--good:var(--win);--bad:var(--loss);--winbg:color-mix(in srgb,var(--win) 12%,transparent);--lossbg:color-mix(in srgb,var(--loss) 12%,transparent);color-scheme:dark}
 :root[data-theme="light"]{--bg:#eef1f5;--glow:#ffffff;--panel:#ffffff;--panel2:#e3e9f0;--line:#d3dae3;--ink:#0d1b2a;--muted:#56657a;--gold:#8a6a2b;--win:#0b8f88;--loss:#b8433b;--warn:#b86e12;--ally:#2f7fd0;--xp:var(--ally);--blue:var(--ally);--red:var(--loss);--good:var(--win);--bad:var(--loss);--winbg:color-mix(in srgb,var(--win) 12%,transparent);--lossbg:color-mix(in srgb,var(--loss) 12%,transparent);color-scheme:light}
@@ -232,11 +232,6 @@ button:disabled{opacity:.5;cursor:default}
 .dact{display:flex;gap:6px;flex-wrap:wrap}
 .dsel{display:flex;gap:8px 16px;flex-wrap:wrap;font-size:13px;color:var(--muted)}
 .dsel select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:4px 8px;margin-left:4px;max-width:60vw}
-.live{background:var(--panel);border:1px solid var(--gold);border-radius:8px;padding:12px 14px}
-.lp{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px;align-items:center;padding:5px 0;border-bottom:1px solid var(--line);font-size:13px}
-.lp.me b{color:var(--gold)}
-.lp small{display:block;font-size:11px;color:var(--muted)}
-.lbans{display:flex;gap:4px;align-items:center;font-size:12px;color:var(--muted);margin-top:6px}
 .mgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px 22px}
 @media (max-width:720px){.mgrid{grid-template-columns:minmax(0,1fr)}}
 .mrow{display:grid;grid-template-columns:auto 8em minmax(0,1fr) 7.5em 2.5em;gap:8px;align-items:center;font-size:13px}
@@ -260,7 +255,6 @@ button:disabled{opacity:.5;cursor:default}
 .gn b{font-family:var(--f-disp);font-size:20px;font-variant-numeric:tabular-nums}
 .gn small{display:block;font-size:11px;color:var(--muted)}
 .gdots{display:flex;gap:3px}
-.scout{color:var(--ink)!important;opacity:.85}
 .gdots i{flex:1;height:10px;border-radius:2px}
 .gdots i.ok{background:var(--good)} .gdots i.no{background:var(--line)}
 .gk2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:22px}
@@ -273,10 +267,6 @@ button:disabled{opacity:.5;cursor:default}
 .dout a,.legend a{color:var(--blue)}
 .dcard{border:1px solid var(--line);border-radius:8px;padding:12px;background:var(--panel2)}
 .dcard h3{display:flex;align-items:center;gap:8px}
-.dpick{display:flex;gap:12px;align-items:center;border:1px solid var(--gold);border-radius:8px;padding:10px 12px}
-.dpick .rl{font-size:11px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
-.dpick b{font-family:var(--f-disp);font-size:20px;display:block}
-.dpick small{color:var(--muted)}
 /* вкладки разделов: липнут к верху вместо строки кнопок */
 .offtab{display:none!important}
 .tabs{display:flex;gap:2px;border-bottom:1px solid var(--line);margin:6px 0 18px;overflow-x:auto;scrollbar-width:none;position:sticky;top:env(safe-area-inset-top,0px);z-index:5;background:var(--bg)}
@@ -382,7 +372,7 @@ h2{font-size:17px}h3{font-size:14px}
 .ro-bottom{--m:url(https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-clash/global/default/assets/images/position-selector/positions/icon-position-bottom.png)}
 .ro-utility{--m:url(https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-clash/global/default/assets/images/position-selector/positions/icon-position-utility.png)}
 /* плиты без рамок */
-.chart,.tbl,.notes,.coach,.goal,.rec,.sk,.deaths,.live,.dcard,.dpick,.plate,.game,.coachoff{border:0}
+.chart,.tbl,.notes,.coach,.goal,.rec,.sk,.deaths,.dcard,.plate,.game,.coachoff{border:0}
 .rec:hover{border:0;background:var(--panel2)}
 .game{position:relative}.game.w,.game.l{border-left:0}
 .game>summary{position:relative}
@@ -403,9 +393,9 @@ td{border-bottom:0}
 tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,transparent)}
 .itl .sep td,.sb .sep td{border-bottom:0;box-shadow:0 2px 0 var(--bg)}
 .msg.a{border-left-color:var(--gold)}
-.live{box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--gold) 50%,transparent)}
 .tabbar{display:none}
 @media (max-width:760px){
+  #rolehistory .dcard th,#rolehistory .dcard td{padding-inline:4px}
   .top{flex-wrap:wrap;padding-block:10px}
   .brand{font-size:14px}.brand span{font-size:0}.brand span::after{content:"Разбор игр";font-size:14px}
   .fbtn{display:inline-block;order:2;margin-left:auto}
@@ -474,18 +464,18 @@ tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,trans
     </div>
   </header>
   <div class="body">
-  <nav class="side" id="view" aria-label="Разделы"><div class="grp"><div class="k">Обзор</div><button data-view="stats" data-tab="sum">Сводка<small id="cnt-sum"></small></button><button data-view="stats" data-tab="week">Отчёт тренера<small id="cnt-week"></small></button><button data-view="stats" data-tab="goals">Цели<small id="cnt-goals"></small></button><button data-view="stats" data-tab="rating">Рейтинг<small id="cnt-rating"></small></button><button data-view="stats" data-tab="notes">Выводы<small id="cnt-notes"></small></button></div><div class="grp"><div class="k">Игра</div><button data-view="stats" data-tab="lane">Линия<small id="cnt-lane"></small></button><button data-view="stats" data-tab="impact">Вклад<small id="cnt-impact"></small></button><button data-view="stats" data-tab="deaths">Смерти<small id="cnt-deaths"></small></button><button data-view="stats" data-tab="ganks">Ганки<small id="cnt-ganks"></small></button><button data-view="stats" data-tab="streak">Серии<small id="cnt-streak"></small></button></div><div class="grp"><div class="k">Чемпионы</div><button data-view="stats" data-tab="champs">Чемпионы<small id="cnt-champs"></small></button><button data-view="stats" data-tab="mup">Матчапы<small id="cnt-mup"></small></button><button data-view="stats" data-tab="builds">Билды<small id="cnt-builds"></small></button><button data-view="stats" data-tab="mast">Мастерство<small id="cnt-mast"></small></button><button data-view="stats" data-tab="em">Изумруд+<small id="cnt-em"></small></button></div><div class="grp"><div class="k">История</div><button data-view="stats" data-tab="games">Матчи<small id="cnt-games"></small></button><button data-view="stats" data-tab="wl">Победы и поражения<small id="cnt-wl"></small></button><button data-view="stats" data-tab="recs">Рекорды<small id="cnt-recs"></small></button><button data-view="stats" data-tab="act">Активность<small id="cnt-act"></small></button><button data-view="stats" data-tab="arena">Арена<small id="cnt-arena"></small></button></div><div class="grp"><div class="k">Помощь</div><button data-view="draft">Драфт</button><button data-view="coach">Тренер</button></div><div class="meta" id="meta"></div></nav>
+  <nav class="side" id="view" aria-label="Разделы"><div class="grp"><div class="k">Обзор</div><button data-view="stats" data-tab="sum">Сводка<small id="cnt-sum"></small></button><button data-view="stats" data-tab="week">Отчёт тренера<small id="cnt-week"></small></button><button data-view="stats" data-tab="goals">Цели<small id="cnt-goals"></small></button><button data-view="stats" data-tab="rating">Рейтинг<small id="cnt-rating"></small></button><button data-view="stats" data-tab="notes">Выводы<small id="cnt-notes"></small></button></div><div class="grp"><div class="k">Игра</div><button data-view="stats" data-tab="lane">Линия<small id="cnt-lane"></small></button><button data-view="stats" data-tab="impact">Вклад<small id="cnt-impact"></small></button><button data-view="stats" data-tab="deaths">Смерти<small id="cnt-deaths"></small></button><button data-view="stats" data-tab="ganks">Ганки<small id="cnt-ganks"></small></button><button data-view="stats" data-tab="streak">Серии<small id="cnt-streak"></small></button></div><div class="grp"><div class="k">Чемпионы</div><button data-view="stats" data-tab="champs">Чемпионы<small id="cnt-champs"></small></button><button data-view="stats" data-tab="mup">Матчапы<small id="cnt-mup"></small></button><button data-view="stats" data-tab="builds">Билды<small id="cnt-builds"></small></button><button data-view="stats" data-tab="mast">Мастерство<small id="cnt-mast"></small></button><button data-view="stats" data-tab="em">Изумруд+<small id="cnt-em"></small></button></div><div class="grp"><div class="k">История</div><button data-view="stats" data-tab="games">Матчи<small id="cnt-games"></small></button><button data-view="stats" data-tab="wl">Победы и поражения<small id="cnt-wl"></small></button><button data-view="stats" data-tab="recs">Рекорды<small id="cnt-recs"></small></button><button data-view="stats" data-tab="act">Активность<small id="cnt-act"></small></button><button data-view="stats" data-tab="arena">Арена<small id="cnt-arena"></small></button></div><div class="grp"><div class="k">Помощь</div><button data-view="roles">Игры по ролям</button><button data-view="coach">Тренер</button></div><div class="meta" id="meta"></div></nav>
   <div class="wrap">
   <div class="hero" id="hero">
     <div class="plates" id="plates"></div>
-    <div class="herob"><button type="button" class="btn" id="lastbtn">Разбор последней игры</button><button type="button" class="btn g" id="draftbtn">Открыть драфт</button></div>
+    <div class="herob"><button type="button" class="btn" id="lastbtn">Разбор последней игры</button><button type="button" class="btn g" id="rolesbtn">Игры по ролям</button></div>
   </div>
-  <section id="draftview" hidden>
+  <section id="rolehistory" hidden>
     <div class="coach">
-      <div class="coach-head"><h2>Драфт</h2><div class="muted">Кого взять на свою роль, по твоим играм за сезон</div></div>
+      <div class="coach-head"><h2>Игры по ролям</h2><div class="muted">Сравни результаты на разных чемпионах за сезон</div></div>
       <div class="drow">
         <div class="seg sm" id="drole" role="group" aria-label="Роль"><button data-r="TOP">Топ</button><button data-r="JUNGLE">Лес</button><button data-r="MIDDLE">Мид</button><button data-r="BOTTOM">Бот</button><button data-r="UTILITY">Саппорт</button></div>
-        <label class="dfield"><span>Враг на твоей линии</span><input id="denemy" list="dlist" placeholder="Начни вводить: Дариус, Ренектон…" autocomplete="off"></label>
+        <label class="dfield"><span>Чемпион соперника</span><input id="denemy" list="dlist" placeholder="Например, Дариус" autocomplete="off"></label>
         <datalist id="dlist"></datalist>
       </div>
       <div id="dout" class="dout"></div>
@@ -501,7 +491,7 @@ tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,trans
           <button>Почему я проигрываю?</button>
           <button>Разбери мои последние 10 игр</button>
           <button>Что мне улучшить в первую очередь?</button>
-          <button>На каких чемпионах мне стоит играть?</button>
+          <button>На каких чемпионах я играл лучше всего?</button>
           <button>Как перестать умирать до 14 минуты?</button>
         </div>
         <div class="chat" id="chat"></div>
@@ -520,13 +510,8 @@ tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,trans
 
   <div class="sumcols" id="sumcols">
     <div class="rep" id="sumweek"></div>
-    <div class="sumgames"><div class="hd"><h2>Последние игры</h2><button type="button" class="lnk" data-view="stats" data-tab="games" id="allgames">все игры →</button></div><div id="sumgames"></div></div>
+    <div class="sumgames"><div class="hd"><h2>Завершённые игры</h2><button type="button" class="lnk" data-view="stats" data-tab="games" id="allgames">все игры →</button></div><div id="sumgames"></div></div>
   </div>
-
-  <section id="livesec" hidden>
-    <div class="ctitle"><h2>Сейчас в игре</h2><span class="muted" id="liveage" style="font-size:12px"></span></div>
-    <div id="live"></div>
-  </section>
 
   <section id="weeksec" hidden>
     <h2>Отчёт тренера за неделю</h2>
@@ -675,7 +660,7 @@ const META={"ranks": [{"name": "Halch#9200", "q": [{"t": "Соло", "r": "Из�
 const ROLE={TOP:'Топ',JUNGLE:'Лес',MIDDLE:'Мид',BOTTOM:'Бот',UTILITY:'Саппорт','':'—',Invalid:'—'};
 const NAME={halch:'Halch',drv:'DrVoldemar'};
 const st={who:'halch',queue:'all',n:0,view:'stats',res:'all',tab:'sum'};
-try{const s=JSON.parse(localStorage.getItem('lolsite')||'{}');Object.assign(st,s)}catch(e){}
+try{const s=JSON.parse(localStorage.getItem('lolsite')||'{}');Object.assign(st,s);if(st.view==='draft')st.view='roles'}catch(e){}
 const $=id=>document.getElementById(id);
 const TH={pal:'p1',tod:'dark'};try{Object.assign(TH,JSON.parse(localStorage.getItem('loltheme')||'{}'))}catch(e){}
 function applyTheme(){const r=document.documentElement;r.dataset.pal=TH.pal;r.dataset.theme=TH.tod;
@@ -1123,14 +1108,15 @@ const ERR={not_granted:'Доступ к Claude не разрешён для эт
 const errText=e=>ERR[e&&e.code]||'Не получилось получить ответ. Попробуй ещё раз.';
 const HIDE=['not_granted','sampling_disabled','not_declared','capability_disabled','capability_removed'];
 
-const COACH_RULES=`Ты опытный тренер по League of Legends уровня Challenger/про-сцены. Отвечай по-русски, названия чемпионов и предметов как в русском клиенте. Опирайся только на данные ниже, не выдумывай цифры. Учитывай объём выборки: винрейт на 1–4 играх не аргумент, так и говори. Будь честен и конкретен, сначала главное. Формат: короткие абзацы и списки, без таблиц, до 250 слов, если не просят подробнее.`;
+const COACH_RULES=`Ты опытный тренер по League of Legends уровня Challenger/про-сцены. Отвечай по-русски, названия чемпионов и предметов как в русском клиенте. Разбирай только завершённые матчи. Не давай указаний по текущей игре или выбору чемпиона в драфте. Опирайся только на данные ниже, не выдумывай цифры. Учитывай объём выборки: винрейт на 1–4 играх не аргумент, так и говори. Будь честен и конкретен, сначала главное. Формат: короткие абзацы и списки, без таблиц, до 250 слов, если не просят подробнее.`;
 
-function statsContext(list){
+function statsContext(list,seasonScope=''){
   const who=st.who==='duo'?'Совместные игры Halch и DrVoldemar':NAME[st.who];
   const a=agg(list),ms=list.map(r=>r.m);
   const L=[];
-  L.push(`Игрок: ${st.who==='duo'?who:POOL[st.who]}`);
-  L.push(`Выборка: ${list.length} последних игр (${({all:'все очереди','420':'соло/дуо','440':'флекс',norm:'обычные'})[st.queue]}), всего в базе ${TOTAL}. Патч ${META.patch}.`);
+  L.push(`Игрок: ${seasonScope||st.who==='duo'?who:POOL[st.who]}`);
+  L.push(seasonScope?`Выборка: ${seasonScope}. Учтены все очереди, победы и поражения.`:
+    `Выборка: ${list.length} последних игр (${({all:'все очереди','420':'соло/дуо','440':'флекс',norm:'обычные'})[st.queue]}), всего в базе ${TOTAL}. Патч ${META.patch}.`);
   L.push(`Итог: ${a.w}–${a.n-a.w} (${fmt(a.wr,0)}%), KDA ${fmt(a.kda,2)} (${fmt(a.k,1)}/${fmt(a.d,1)}/${fmt(a.a,1)}), CS/мин ${fmt(a.csm,1)} без саппорта, урон/мин ${fmt(a.dpm)}, доля урона ${fmt(a.dshare,0)}%, участие в убийствах ${fmt(a.kp,0)}%, обзор/мин ${fmt(a.vsm,2)}, смертей до 14 мин ${fmt(a.early,1)} за игру, золото vs оппонент по линии @10 ${sgn(a.g10)}, @15 ${sgn(a.g15)}, CS @10 ${sgn(a.cs10)}.`);
   const row=(k,x)=>{const g=agg(x.map(m=>({m})));return `${k}: ${g.n} игр, ${fmt(g.wr,0)}%, KDA ${fmt(g.kda,2)}, CS/мин ${fmt(g.csm,1)}, @15 ${sgn(g.g15)}, смертей до 14 ${fmt(g.early,1)}`};
   const grp=f=>{const b={};ms.forEach(m=>{const k=f(m);if(k)(b[k]=b[k]||[]).push(m)});return Object.entries(b).sort((x,y)=>y[1].length-x[1].length)};
@@ -1175,8 +1161,8 @@ function gameContext({g,m}){
   return L.filter(Boolean).join('\n');
 }
 
-let chatTurns=[],chatCtl=null;
-function coachScope(){$('coachscope').textContent=`Сейчас тренер видит: ${st.who==='duo'?'совместные игры':NAME[st.who]}, ${CUR.length} игр.`}
+let chatTurns=[],chatCtl=null,reviewScope='';
+function coachScope(){$('coachscope').textContent=reviewScope||`Выборка чата · ${st.who==='duo'?'совместные игры':NAME[st.who]} · игр — ${CUR.length}`}
 function coachAvail(){
   const on=SAMPLE_STATE==='on';
   $('coachon').hidden=!on;$('coachoff').hidden=on;
@@ -1186,18 +1172,22 @@ function coachAvail(){
 function renderChat(streamText){
   $('chat').innerHTML=chatTurns.map(t=>t.role==='user'?`<div class="msg u">${esc(t.show||t.content)}</div>`:`<div class="msg a ${t.err?'err':''}">${md(t.content)}</div>`).join('')+(streamText!=null?`<div class="msg a">${streamText?md(streamText):'<span class="thinking">Тренер думает…</span>'}</div>`:'');
 }
-async function ask(q){
+async function ask(q,review=null){
   q=q.trim();if(!q||chatCtl||!SAMPLE)return;
-  const ctx=`${COACH_RULES}\n\nДАННЫЕ ИГРОКА\n${statsContext(CUR)}\n\nВОПРОС\n${q}`;
-  const turns=chatTurns.filter(t=>!t.err).map(t=>({role:t.role,content:t.content}));
+  // Разовый разбор по роли и обычный чат используют разные выборки.
+  const stats=review?statsContext(review.rows,review.label):statsContext(CUR);
+  const ctx=`${COACH_RULES}\n\nДАННЫЕ ИГРОКА\n${stats}\n\nВОПРОС\n${q}`;
+  const turns=review?[]:chatTurns.filter(t=>!t.err&&!t.review).map(t=>({role:t.role,content:t.content}));
   const input=turns.length?[{role:'user',content:ctx.replace(/\n\nВОПРОС\n[\s\S]*$/,'')+'\n\nВОПРОС\n'+turns[0].content},...turns.slice(1),{role:'user',content:q}]:ctx;
-  chatTurns.push({role:'user',content:q});renderChat('');
-  $('asksend').disabled=true;$('askstop').hidden=false;$('askq').value='';
+  const add=(role,content,err=false)=>chatTurns.push({role,content,err,review:!!review});
+  reviewScope=review?.label||'';coachScope();
+  add('user',q);renderChat('');
+  $('asksend').disabled=true;$('askstop').hidden=false;if(!review)$('askq').value='';
   chatCtl=new AbortController();
-  try{const {text}=await SAMPLE(input,{signal:chatCtl.signal,cache:false,onText:({text})=>renderChat(text)});chatTurns.push({role:'assistant',content:text})}
+  try{const {text}=await SAMPLE(input,{signal:chatCtl.signal,cache:false,onText:({text})=>renderChat(text)});add('assistant',text)}
   catch(e){if(HIDE.includes(e.code)){SAMPLE_STATE='off';coachAvail()}
-    if(e.text)chatTurns.push({role:'assistant',content:e.text+'\n\n*(ответ прерван)*'});else{chatTurns[chatTurns.length-1].err=true;chatTurns.push({role:'assistant',content:errText(e),err:true})}}
-  finally{chatCtl=null;$('asksend').disabled=false;$('askstop').hidden=true;renderChat()}
+    if(e.text)add('assistant',e.text+'\n\n*(ответ прерван)*');else{chatTurns[chatTurns.length-1].err=true;add('assistant',errText(e),true)}}
+  finally{chatCtl=null;reviewScope='';coachScope();$('asksend').disabled=false;$('askstop').hidden=true;renderChat()}
 }
 // game review
 const CR={};
@@ -1416,7 +1406,7 @@ $('npre').addEventListener('click',e=>{const b=e.target.closest('[data-n]');if(!
 $('games').addEventListener('click',e=>{const b=e.target.closest('[data-cr]');if(b){reviewGame(b.dataset.cr);return}const s=e.target.closest('[data-crstop]');if(s)CR[s.dataset.crstop]?.ctl?.abort()});
 $('games').addEventListener('input',e=>{const r=e.target.closest('[data-tmr]');if(!r)return;const el=r.closest('.tmap');TM[el.dataset.id].t=+r.value;drawTM(el)});
 $('games').addEventListener('click',e=>{const p=e.target.closest('[data-tmplay]');if(p){tmPlay(p.closest('.tmap'));return}const md_=e.target.closest('[data-tmm]');if(md_){const el=md_.closest('.tmap');TM[el.dataset.id].mode=md_.dataset.tmm;drawTM(el)}});
-const TABS={sum:['tiles','sumcols','livesec','skillsec'],week:['weeksec'],goals:['goalsec'],rating:['lpsec'],notes:['notesec'],
+const TABS={sum:['tiles','sumcols','skillsec'],week:['weeksec'],goals:['goalsec'],rating:['lpsec'],notes:['notesec'],
   lane:['trendsec','lanesec'],impact:['impsec','duosec'],deaths:['deathsec'],ganks:['ganksec'],streak:['tiltsec','patchsec'],
   champs:['champsec'],mup:['mupsec','badsec'],builds:['buildsec'],mast:['mastsec'],em:['emsec'],
   games:['gamesec','cmp'],wl:['wlsec'],recs:['recsec'],act:['actsec'],arena:['arenasec']};
@@ -1424,16 +1414,16 @@ const OLDTAB={over:'sum',fight:'deaths',champ:'champs',habit:'streak'};
 function goView(b){st.view=b.dataset.view;if(b.dataset.tab)st.tab=b.dataset.tab;showView();try{localStorage.setItem('lolsite',JSON.stringify(st))}catch(err){}
   window.scrollTo({top:0})}
 document.addEventListener('click',e=>{const b=e.target.closest('#view [data-view],#tabbar [data-view],.lnk[data-view]');if(b)goView(b)});
-function showView(){const v=st.view;$('coachview').hidden=v!=='coach';$('draftview').hidden=v!=='draft';$('statsview').hidden=v!=='stats';$('hero').classList.toggle('offtab',v!=='stats'||st.tab!=='sum');
+function showView(){const v=st.view;$('coachview').hidden=v!=='coach';$('rolehistory').hidden=v!=='roles';$('statsview').hidden=v!=='stats';$('hero').classList.toggle('offtab',v!=='stats'||st.tab!=='sum');
   if(OLDTAB[st.tab])st.tab=OLDTAB[st.tab];if(!TABS[st.tab])st.tab='sum';
   Object.entries(TABS).forEach(([k,ids])=>ids.forEach(id=>{const e=$(id);if(e)e.classList.toggle('offtab',k!==st.tab)}));
-  document.querySelectorAll('#view button,#tabbar button').forEach(b=>{const on=v==='stats'?b.dataset.tab===st.tab:b.dataset.view===v;b.setAttribute('aria-pressed',on);const nv=b.parentNode.closest('#view');if(on&&nv&&nv.scrollWidth>nv.clientWidth)nv.scrollLeft=b.offsetLeft-40});coachScope();coachAvail();if(v==='draft'&&GAMES.length)draft()}
+  document.querySelectorAll('#view button,#tabbar button').forEach(b=>{const on=v==='stats'?b.dataset.tab===st.tab:b.dataset.view===v;b.setAttribute('aria-pressed',on);const nv=b.parentNode.closest('#view');if(on&&nv&&nv.scrollWidth>nv.clientWidth)nv.scrollLeft=b.offsetLeft-40});coachScope();coachAvail();if(v==='roles')roleHistory()}
 $('quick').addEventListener('click',e=>{const b=e.target.closest('button');if(b)ask(b.textContent)});
 $('askform').addEventListener('submit',e=>{e.preventDefault();ask($('askq').value)});
 $('askq').addEventListener('keydown',e=>{if(e.key==='Enter'&&!e.shiftKey){e.preventDefault();ask($('askq').value)}});
 $('askstop').onclick=()=>chatCtl?.abort();
 $('askclear').onclick=()=>{if(chatCtl)return;chatTurns=[];renderChat()};
-if(window.claude&&claude.use){claude.use('sample').then(s=>{SAMPLE=s;SAMPLE_STATE=s?'on':'off';coachAvail()}).catch(()=>{SAMPLE_STATE='off';coachAvail()})}else SAMPLE_STATE='off';
+if(window.claude&&claude.use){claude.use('sample').then(s=>{SAMPLE=s;SAMPLE_STATE=s?'on':'off';coachAvail();if(st.view==='roles')roleHistory()}).catch(()=>{SAMPLE_STATE='off';coachAvail()})}else SAMPLE_STATE='off';
 document.querySelectorAll('#who button').forEach(b=>b.onclick=()=>{st.who=b.dataset.v;render()});
 document.querySelectorAll('#queue button').forEach(b=>b.onclick=()=>{st.queue=b.dataset.v;render()});
 document.querySelectorAll('#res button').forEach(b=>b.onclick=()=>{st.res=b.dataset.r;render()});
@@ -1450,11 +1440,11 @@ $('plates').onclick=e=>{const b=e.target.closest('[data-pw]');if(b){st.who=b.dat
 function openGame(id){st.view='stats';st.tab='games';showView();if(!$('g-'+id)){const i=CUR.findIndex(r=>r.g.id===id);if(i>=LIM){LIM=i+1;showGames()}}
   const d=$('g-'+id);if(!d)return;d.open=true;d.scrollIntoView({behavior:'smooth',block:'start'});d.classList.add('flash');setTimeout(()=>d.classList.remove('flash'),1600)}
 $('lastbtn').onclick=()=>{if(CUR[0])openGame(CUR[0].g.id)};
-$('draftbtn').onclick=()=>{st.view='draft';showView();window.scrollTo({top:0})};
+$('rolesbtn').onclick=()=>{st.view='roles';showView();window.scrollTo({top:0})};
 $('sumgames').onclick=e=>{const b=e.target.closest('[data-go]');if(b)openGame(b.dataset.go)};
 function miniRow({g,m}){return `<button type="button" class="mrow2 ${m.win?'w':'l'}" data-go="${g.id}">${cimg(m.c,'av')}<div class="mn"><b>${esc(cn(m.c))}</b> <small>· ${roleIc(m.pos)}${(ROLE[m.pos]||'').toLowerCase()}${m.opp?` · против ${esc(cn(m.opp.c))}`:''}</small><div class="its">${m.items.filter(Boolean).slice(0,6).map(iimg).join('')}</div></div><div class="kda">${m.k} / ${m.d} / ${m.a}<small>CS ${fmt(m.csm,1)}</small></div><div class="rs">${m.win?'Победа':'Поражение'}<small>${fmt(g.dur,0)} мин · ${date(g.start)}</small></div></button>`}
 function sumGames(){$('sumgames').innerHTML=CUR.slice(0,5).map(miniRow).join('')||'<div class="empty">Нет игр в этом фильтре.</div>'}
-$('foot').textContent=`Данные: Riot API (все игры сезона с 8 января, рейтинговые и обычные, только Ущелье призывателей, игры короче 10 минут не считаются). Разница с оппонентом считается против игрока той же роли во вражеской команде. «Мало» в таблицах: меньше 5 игр, винрейт ненадёжен. Иконки и названия: Data Dragon ${META.dd}. «Разбор игр» isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.`;
+$('foot').textContent=`Данные: Riot API (завершённые игры сезона с 8 января, рейтинговые и обычные, только Ущелье призывателей, игры короче 10 минут не считаются). Разница с оппонентом считается против игрока той же роли во вражеской команде. «Мало» в таблицах: меньше 5 игр, винрейт ненадёжен. Иконки и названия: Data Dragon ${META.dd}. «Разбор игр» isn't endorsed by Riot Games and doesn't reflect the views or opinions of Riot Games or anyone officially involved in producing or managing Riot Games properties. Riot Games, and all associated properties are trademarks or registered trademarks of Riot Games, Inc.`;
 /* ---------- Цели ---------- */
 const GOALS=[
   {id:'csm',name:'CS в минуту',get:m=>m.pos==='UTILITY'?null:m.csm,op:'>=',def:7,step:.1,d:1},
@@ -1579,50 +1569,58 @@ function emerald(list){
   $('emerald').insertAdjacentHTML('beforeend',`<div class="legend" style="padding:0 10px 10px"><span>Справа от твоего значения: насколько ты выше или ниже среднего игрока Изумруд+ на этом чемпионе и роли (lolalytics, патч ${any?any.patch:''}, обновлено ${L._t||''}). Средние берутся по всем длинам игр, поэтому урон и золото зависят и от того, насколько длинные у тебя игры. Меньше 10 игр: сравнение шумное.</span></div>`);
 }
 
-/* ---------- Драфт ---------- */
+/* ---------- Игры по ролям ---------- */
 const POOLS={halch:{TOP:['Sett','Aatrox','Camille','DrMundo','Garen','Irelia'],JUNGLE:['RekSai','Sylas','Ivern','Karthus'],MIDDLE:['Viktor','Leblanc','AurelionSol','Sylas'],BOTTOM:['Viktor','Aphelios','Jinx','Jhin'],UTILITY:['Rakan']},drv:{MIDDLE:['Hwei','Lux'],BOTTOM:['MissFortune','Nilah','Hwei'],UTILITY:['TahmKench','Leona','Poppy'],JUNGLE:['Sejuani','Briar','Volibear'],TOP:['Riven','Malphite','Chogath','Poppy','Shen','Garen']}};
 const LSLUG={TOP:'top',JUNGLE:'jungle',MIDDLE:'middle',BOTTOM:'bottom',UTILITY:'support'};
-const META_URL='https://claude.ai/artifact/JPJHh4M2dkuwyWTuNwg8TZ';
 let drole=null;
-function draftInit(){
+function initRoleHistory(){
   $('dlist').innerHTML=Object.entries(IC.names).sort((a,b)=>a[1].localeCompare(b[1],'ru')).map(([k,v])=>`<option value="${esc(v)}">`).join('');
 }
-function enemyKey(){const v=$('denemy').value.trim().toLowerCase();if(!v)return null;const e=Object.entries(IC.names).find(([k,n])=>n.toLowerCase()===v||k.toLowerCase()===v)||Object.entries(IC.names).find(([k,n])=>n.toLowerCase().startsWith(v));return e?e[0]:null}
-function draft(){
-  if(st.who==='duo'){$('dout').innerHTML='<div class="empty">Выбери наверху Halch или DrVoldemar: драфт считается по играм одного игрока.</div>';return}
+function enemyKey(){
+  const value=$('denemy').value.trim().toLowerCase();
+  if(!value)return null;
+  const names=Object.entries(IC.names);
+  const match=names.find(([key,name])=>name.toLowerCase()===value||key.toLowerCase()===value);
+  if(match)return match[0];
+  const choices=names.filter(([,name])=>name.toLowerCase().startsWith(value));
+  return choices.length===1?choices[0][0]:null;
+}
+function roleHistory(){
+  if(st.who==='duo'){$('dout').innerHTML='<div class="empty">Выбери наверху Halch или DrVoldemar: сравнить игры по ролям можно для одного игрока.</div>';return}
   const all=GAMES.map(g=>({g,m:g.me.find(m=>m.who===st.who)})).filter(r=>r.m);
   if(!drole){const c={};all.forEach(r=>c[r.m.pos]=(c[r.m.pos]||0)+1);drole=Object.keys(c).sort((a,b)=>c[b]-c[a])[0]||'TOP'}
   $('drole').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.r===drole));
   const E=enemyKey(),pool=new Set((POOLS[st.who]||{})[drole]||[]);
   const inRole=all.filter(r=>r.m.pos===drole),byC={};
   inRole.forEach(r=>{const o=byC[r.m.c]=byC[r.m.c]||{n:0,w:0,lw:0,ln:0,g15:[]};o.n++;o.w+=r.m.win;const l=laneRes(r.m);if(l){o.ln++;o.lw+=l==='w'};if(r.m.diffs[15])o.g15.push(r.m.diffs[15].gold)});
-  pool.forEach(c=>byC[c]=byC[c]||{n:0,w:0,lw:0,ln:0,g15:[]});
-  const vsE={};if(E)all.filter(r=>r.m.opp&&r.m.opp.c===E).forEach(r=>{const o=vsE[r.m.c]=vsE[r.m.c]||{n:0,w:0,g15:[]};o.n++;o.w+=r.m.win;if(r.m.diffs[15])o.g15.push(r.m.diffs[15].gold)});
-  // оценка: винрейт со сглаживанием к 50% (10 виртуальных игр), плюс матчап, если был
-  const score=c=>{const o=byC[c],v=vsE[c];let s=(o.w+5)/(o.n+10);if(v&&v.n)s=s*.6+((v.w+1)/(v.n+2))*.4;return s+(pool.has(c)?.01:0)};
-  const cand=Object.keys(byC).filter(c=>byC[c].n>=2||pool.has(c)).sort((a,b)=>score(b)-score(a));
+  const selected=E?inRole.filter(r=>r.m.opp?.c===E):$('denemy').value.trim()?[]:inRole;
+  const vsE={};if(E)selected.forEach(r=>{const o=vsE[r.m.c]=vsE[r.m.c]||{n:0,w:0,g15:[]};o.n++;o.w+=r.m.win;if(r.m.diffs[15])o.g15.push(r.m.diffs[15].gold)});
+  const cand=Object.keys(byC).sort((a,b)=>byC[b].n-byC[a].n);
   const L=META.lola||{};
-  let s='';
+  let s=!E&&$('denemy').value.trim()?'<div class="muted">Выбери чемпиона из списка для сравнения.</div>':'';
   if(E){
     const tot=Object.values(vsE).reduce((a,o)=>({n:a.n+o.n,w:a.w+o.w}),{n:0,w:0});
-    const anyE=all.filter(r=>r.g.parts.some(p=>p.c===E&&p.team!==r.m.team)),wE=anyE.filter(r=>r.m.win).length;
+    const anyE=inRole.filter(r=>r.g.parts.some(p=>p.c===E&&p.team!==r.m.team)),wE=anyE.filter(r=>r.m.win).length;
     s+=`<div class="dcard"><h3>${cimg(E,'sm')} Против: ${esc(cn(E))}</h3>
-      <div class="legend" style="margin:4px 0 8px"><span>Этот чемпион был у врагов в ${anyE.length} твоих играх, винрейт ${anyE.length?fmt(wE/anyE.length*100,0)+'%':'—'}. Против него на линии: ${tot.n} игр${tot.n?`, ${fmt(tot.w/tot.n*100,0)}% побед`:''}.</span></div>
-      ${tot.n?`<div class="xs-scroll"><table><thead><tr><th>Ты играл</th><th>Игр</th><th>Винрейт</th><th>Золото на 15</th></tr></thead><tbody>${Object.entries(vsE).sort((a,b)=>b[1].n-a[1].n).map(([c,o])=>`<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}</span></td><td>${o.n}</td><td>${fmt(o.w/o.n*100,0)}%${o.n<5?' <span class="few">мало</span>':''}</td><td class="${cls(avg(o.g15))}">${sgn(avg(o.g15))}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty" style="padding:6px 0">Против него на линии ты ещё не играл.</div>'}
-      <div class="legend"><span><a href="https://lolalytics.com/lol/${E==='MonkeyKing'?'wukong':E.toLowerCase()}/counters/?lane=${LSLUG[drole]}&tier=emerald_plus" target="_blank" rel="noopener">Контрпики ${esc(cn(E))} на lolalytics</a></span></div></div>`;
+      <div class="legend" style="margin:4px 0 8px"><span>Матчей с этим чемпионом у соперников — ${anyE.length}${anyE.length?`, ${fmt(wE/anyE.length*100,0)}% побед`:''}. Из них на твоей роли — ${tot.n}${tot.n?`, ${fmt(tot.w/tot.n*100,0)}% побед`:''}.</span></div>
+      ${tot.n?`<div class="xs-scroll"><table><thead><tr><th>Ты играл</th><th>Игр</th><th>Винрейт</th><th>Золото на 15</th></tr></thead><tbody>${Object.entries(vsE).sort((a,b)=>b[1].n-a[1].n).map(([c,o])=>`<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}</span></td><td>${o.n}</td><td>${fmt(o.w/o.n*100,0)}%${o.n<5?' <span class="few">мало</span>':''}</td><td class="${cls(avg(o.g15))}">${sgn(avg(o.g15))}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty" style="padding:6px 0">На выбранной роли нет игр против него на линии.</div>'}
+      </div>`;
   }
-  const best=cand[0];
-  if(best){const o=byC[best],v=vsE[best];
-    s+=`<div class="dpick">${cimg(best)}<div><div class="rl">Совет по твоим играм</div><b>${esc(cn(best))}</b><small>${o.n?`${o.n} игр на роли, ${fmt(o.w/o.n*100,0)}% побед`:'в пуле, но игр на этой роли пока нет'}${v&&v.n?` · против ${esc(cn(E))}: ${v.w}–${v.n-v.w}`:''}${L[best+'|'+drole]?` · Изумруд+ ${fmt(L[best+'|'+drole].wr,1)}%`:''}</small></div></div>`}
   s+=`<div class="xs-scroll"><table><thead><tr><th>${ROLE[drole]}: твои чемпионы</th><th>Игр</th><th>Винрейт</th><th>Линия выиграна</th><th>Золото на 15</th><th>Изумруд+ WR</th></tr></thead><tbody>${cand.map(c=>{const o=byC[c],e=L[c+'|'+drole];
     return `<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}${pool.has(c)?' <span class="badge">пул</span>':''}</span></td><td>${o.n}</td><td>${o.n?fmt(o.w/o.n*100,0)+'%':'—'}${o.n&&o.n<5?' <span class="few">мало</span>':''}</td><td>${o.ln?fmt(o.lw/o.ln*100,0)+'%':'—'}</td><td class="${cls(avg(o.g15))}">${sgn(avg(o.g15))}</td><td class="muted">${e?fmt(e.wr,1)+'%':'—'}</td></tr>`}).join('')||'<tr><td colspan="6" class="empty">Нет игр на этой роли.</td></tr>'}</tbody></table></div>
-    <div class="legend"><span>Порядок: твой винрейт на роли со сглаживанием к 50% (у чемпиона с 3 играми он почти не влияет), а если ты уже играл против этого врага, то и результат матчапа. Мета патча: <a href="${META_URL}" target="_blank" rel="noopener">тир-лист</a>.</span></div>`;
-  s+=`<div class="askbtns" style="justify-content:flex-start">${SAMPLE?`<button type="button" class="cbtn primary" id="dask">Спросить тренера про этот драфт</button>`:`<span class="muted" style="font-size:12px">Разбор драфта тренером доступен в <a href="${CLAUDE_URL}" target="_blank" rel="noopener">версии сайта в Claude</a>.</span>`}</div>`;
+    <div class="legend"><span>Чемпионы упорядочены по числу игр на выбранной роли. При выборке меньше пяти игр винрейт ненадёжен.</span></div>`;
+  const label=`${ROLE[drole]}${E?` · соперник на той же роли — ${cn(E)}`:''} · матчей за сезон — ${selected.length}`;
+  if(selected.length)s+=`<div class="askbtns" style="justify-content:flex-start">${SAMPLE_STATE==='on'?`<button type="button" class="cbtn primary" id="dask">Разобрать с тренером</button><span class="muted">${esc(label)}</span>`:`<span class="muted" style="font-size:12px">Разбор игр тренером доступен в <a href="${CLAUDE_URL}" target="_blank" rel="noopener">версии сайта в Claude</a>.</span>`}</div>`;
   $('dout').innerHTML=s;
+  const button=$('dask');
+  if(button)button.onclick=()=>{
+    if(chatCtl||!SAMPLE||SAMPLE_STATE!=='on')return;
+    st.view='coach';showView();
+    return ask(`Разбери мои завершённые игры. ${label}. Сравни результаты на разных чемпионах. Где я терял золото и опыт? Если данных мало, скажи об этом.`,{rows:selected,label});
+  };
 }
-$('drole').addEventListener('click',e=>{const b=e.target.closest('[data-r]');if(b){drole=b.dataset.r;draft()}});
-$('denemy').addEventListener('input',()=>{if(!$('denemy').value||enemyKey())draft()});
-$('dout').addEventListener('click',e=>{if(e.target.id!=='dask')return;const E=enemyKey();st.view='coach';showView();ask(`Драфт: я играю на роли ${ROLE[drole]}${E?`, против меня ${cn(E)}`:''}. Кого из моего пула взять и почему (смотри мою статистику и мету), какой план на линию до 14 минуты, руны и первый предмет?`)});
+$('drole').addEventListener('click',e=>{const b=e.target.closest('[data-r]');if(b){drole=b.dataset.r;roleHistory()}});
+$('denemy').addEventListener('input',roleHistory);
 
 /* ---------- Серии и тильт ---------- */
 function sessions(list){
@@ -1824,44 +1822,13 @@ function mastery(){
   $('mast').innerHTML=`<div class="legend" style="margin:0 0 10px"><span>${L.length} чемпионов с очками мастерства, всего ${fmt(tot/1e6,2)} млн очков. Цифра справа: игр за этот сезон в базе сайта.</span></div>
     <div class="mgrid">${L.slice(0,24).map(x=>`<div class="mrow">${cimg(x[0],'sm')}<span>${esc(cn(x[0]))}</span><div class="tr"><u style="width:${x[2]/mx*100}%"></u></div><em>${x[1]} ур. · ${fmt(x[2]/1000,0)}k</em><em>${played[x[0]]||0}</em></div>`).join('')}</div>`;
 }
-/* ---------- Текущая игра ---------- */
-const QN={420:'Соло/дуо',440:'Флекс',400:'Обычная',430:'Обычная',490:'Быстрая игра',450:'ARAM',1700:'Арена'};
-let LIVE=null;
-function liveRec(c,who){const a=GAMES.map(g=>g.me.find(m=>m.who===who)).filter(m=>m&&m.opp&&m.opp.c===c),b=GAMES.filter(g=>{const m=g.me.find(x=>x.who===who);return m&&g.parts.some(p=>p.c===c&&p.team!==m.team)}).map(g=>g.me.find(x=>x.who===who));
-  return {lane:a.length,lw:a.filter(m=>m.win).length,any:b.length,aw:b.filter(m=>m.win).length}}
-const pts=n=>n>=1e6?fmt(n/1e6,1)+' млн':n>=1e3?fmt(n/1e3,0)+' тыс.':fmt(n);
-function scoutHTML(p){
-  const c=p.sc,out=[],tags=[];
-  if(c.m){out.push(`мастерство ${c.m[0]} · ${pts(c.m[1])} очков`);if(c.m[1]>=300000)tags.push('<span class="chip b">ванчемп</span>');else if(c.m[1]<15000)tags.push('<span class="chip g">впервые на чемпионе</span>')}
-  if(c.cn&&c.cn[0]>=7)tags.push('<span class="chip b">играет только его</span>');
-  if(c.r){const n=c.r[0]+c.r[1];out.push(`последние ${n} рейтинговых: ${c.r[0]}–${c.r[1]}`);
-    if(c.st>=3)tags.push(`<span class="chip b">${c.st} победы подряд</span>`);else if(c.st<=-3)tags.push(`<span class="chip g">${-c.st} поражения подряд, может тильтовать</span>`)}
-  if(c.cn&&c.cn[0])out.push(`на ${esc(cn(p.c))}: ${c.cn[1]}–${c.cn[0]-c.cn[1]}${c.kda!=null?`, KDA ${fmt(c.kda,1)}`:''}`);
-  if(c.pos)out.push(`чаще играет: ${ROLE[c.pos]||c.pos}`);
-  return out.length||tags.length?`<small class="scout">${out.join(' · ')}</small>${tags.length?`<div class="chips">${tags.join('')}</div>`:''}`:'';
-}
-function renderLive(){
-  const s=$('livesec'),L=LIVE&&LIVE.games||[];
-  if(!L.length){s.hidden=true;return}
-  s.hidden=false;$('liveage').textContent=`проверено ${date(LIVE.t)}, обновляется раз в ~5 минут`;
-  $('live').innerHTML=L.map(g=>{const who=g.who[0],meP=g.players.find(p=>p.me===who),myT=meP?meP.team:100;
-    const side=team=>g.players.filter(p=>p.team===team).map(p=>{const r=team!==myT?liveRec(p.c,who):null;
-      const sp=p.s.map(x=>IC.s[x]?`<img class="ic xs" src="${IC.s[x]}" alt="" title="${esc(IC.snames[x]||'')}">`:'').join('');const kr=IC.r[p.k]?`<img class="ic xs" src="${IC.r[p.k]}" alt="" title="${esc(IC.rnames[p.k]||'')}">`:'';
-      return `<div class="lp ${p.me?'me':''}">${cimg(p.c,'sm')}<div><b>${esc(cn(p.c))}</b> <span class="muted">${esc(p.n||'')}</span><small>${p.rk||'без ранга в соло'}</small>${r&&r.any?`<small>Ты против него: ${r.aw}–${r.any-r.aw}${r.lane?`, на линии ${r.lw}–${r.lane-r.lw}`:''}</small>`:''}${p.sc?scoutHTML(p):''}</div><span class="build">${sp}${kr}</span></div>`}).join('');
-    const bans=t=>(g.bans||[]).filter(b=>b[1]===t&&b[0]).map(b=>cimg(b[0],'xs')).join('');
-    const mins=g.start?Math.max(0,(Date.now()-g.start)/60000):null;
-    return `<div class="live"><div class="legend" style="margin:0 0 8px"><span><b>${g.who.map(w=>NAME[w]).join(' и ')}</b> · ${QN[g.q]||'Игра'}${mins!=null&&g.start>0?` · идёт ~${fmt(mins,0)} мин`:''}</span></div>
-      <div class="gk2"><div><h3>Твоя команда</h3>${side(myT)}<div class="lbans">Баны: ${bans(myT)||'—'}</div></div><div><h3>Враги</h3>${side(300-myT)}<div class="lbans">Баны: ${bans(300-myT)||'—'}</div></div></div></div>`}).join('');
-}
-function loadLive(){if(!/github\.io/.test(location.host))return;fetch('data/live.json?'+Date.now()).then(r=>r.ok?r.json():null).then(j=>{if(!j)return;LIVE=(Date.now()-j.t<2*3600000)?j:null;if(GAMES.length)renderLive()}).catch(()=>{})}
-loadLive();setInterval(loadLive,60000);
 const CHUNKS={};
 function loadChunk(i){
   if(!CHUNKS[i])CHUNKS[i]=fetch(`data/d-${i}.json`).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(arr=>{arr.forEach(d=>{const g=GBY[d.id];if(g){Object.assign(g,d);g.loaded=true}})}).catch(e=>{delete CHUNKS[i];throw e});
   return CHUNKS[i];
 }
 $('games').innerHTML='<div class="empty">Загружаю игры…</div>';
-fetch('data/summary.json').then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(j=>{GAMES=j;GBY=Object.fromEntries(j.map(g=>[g.id,g]));draftInit();render();renderLive();openFromHash()})
+fetch('data/summary.json').then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(j=>{GAMES=j;GBY=Object.fromEntries(j.map(g=>[g.id,g]));initRoleHistory();render();openFromHash()})
   .catch(()=>{$('games').innerHTML='<div class="empty">Не удалось загрузить данные. Обнови страницу.</div>'});
 </script>
 </body></html>

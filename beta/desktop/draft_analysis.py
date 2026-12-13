@@ -2,6 +2,7 @@
 
 from copy import copy
 from itertools import takewhile
+from threading import Event
 from time import time
 from types import SimpleNamespace
 
@@ -61,31 +62,49 @@ def team_capabilities(cards, catalog):
 
 
 def visible_ally(member):
-    """Only trust a Riot ID and real PUUID explicitly shared by champion select."""
-    if member.get("nameVisibilityType") != "VISIBLE":
+    """Имя и явно открытый профиль должны быть подтверждены в самом драфте."""
+    if not isinstance(member, dict) or member.get("nameVisibilityType") != "VISIBLE":
         return None
-    info = member.get("summonerInfo") or {}
-    if info.get("privacy") not in (None, "PUBLIC"):
+    info = member.get("summonerInfo")
+    if (not isinstance(info, dict) or info.get("privacy") != "PUBLIC"
+            or member.get("privacy", "PUBLIC") != "PUBLIC"
+            or info.get("nameVisibilityType", "VISIBLE") != "VISIBLE"):
         return None
-    name = member.get("gameName") or info.get("gameName")
-    tag = member.get("tagLine") or info.get("tagLine")
-    puuid = member.get("puuid") or info.get("puuid")
-    if name and tag and puuid and puuid != member.get("obfuscatedPuuid"):
-        return puuid, f"{name}#{tag}"
-    return None
+
+    def confirmed(field):
+        value = member.get(field, info.get(field))
+        if (isinstance(value, str) and value.strip() and value == value.strip()
+                and value == info.get(field, value)):
+            return value
+
+    name, tag, puuid = (confirmed(field) for field in ("gameName", "tagLine", "puuid"))
+    if (not name or not tag or not puuid or puuid in (member.get("obfuscatedPuuid"), info.get("obfuscatedPuuid"))
+            or not puuid.replace("-", "").replace("_", "").isalnum() or not puuid.strip("0-")):
+        return None
+    return puuid, f"{name}#{tag}"
 
 
-def read_profile(client, identity):
+def read_profile(client, identity, cancelled):
+    session = client.port, client.token
+
+    def still_visible():
+        # Не позволяем LCU после сбоя запросить профиль уже в другом клиенте.
+        return not cancelled.is_set() and (client.port, client.token) == session
+
+    if not all(session) or not still_visible():
+        return None
     if identity is None:
         account = client.me() or {}
         puuid, name = account.get("puuid"), account.get("riot")
     else:
         puuid, name = identity
-    if not puuid:
+    if not puuid or not still_visible():
         return None
     history = client.history(puuid, n=20)
+    if not still_visible():
+        return None
     rank = client.rank(puuid)
-    return name, history, rank
+    return (name, history, rank) if still_visible() else None
 
 
 def match_ids(games):
@@ -202,20 +221,38 @@ class DraftProfiles:
         self.cache = {}
         self.pending = None
 
+    def cancel_pending(self):
+        if self.pending:
+            _, _, job, cancelled = self.pending
+            cancelled.set()
+            job.cancel()
+            self.pending = None
+
     def clear(self):
         self.session = None
         self.cache.clear()
-        if self.pending:
-            self.pending[2].cancel()
-            self.pending = None
+        self.cancel_pending()
 
     def apply(self, roster, draft, client, executor, now, ids):
         session = client.port, client.token, draft.get("gameId"), draft.get("localPlayerCellId")
         if session != self.session:
             self.clear()
             self.session = session
+        # При отзыве видимости результат уже отправленного запроса не попадает
+        # ни в карточку, ни в кеш. Новые запросы по нему больше не выполняются.
+        visible = []
+        for member, card in zip(draft.get("myTeam") or [], roster["allies"]):
+            card.pop("profile", None)
+            identity = None if card["local"] else visible_ally(member)
+            if card["local"] or identity is not None:
+                visible.append((card, identity))
+        allowed = {identity for _, identity in visible}
+        for identity in self.cache.keys() - allowed:
+            del self.cache[identity]
+        if self.pending and self.pending[1] not in allowed:
+            self.cancel_pending()
         if self.pending and self.pending[2].done():
-            requested, identity, job = self.pending
+            requested, identity, job, _ = self.pending
             self.pending = None
             if requested == session:
                 try:
@@ -225,13 +262,12 @@ class DraftProfiles:
                 complete = profile and profile[1] is not None
                 self.cache[identity] = now + (300 if complete else 20), profile
 
-        for member, card in zip(draft.get("myTeam") or [], roster["allies"]):
-            identity = None if card["local"] else visible_ally(member)
-            if identity is None and not card["local"]:
-                continue
+        for card, identity in visible:
             expires, profile = self.cache.get(identity, (0, None))
             if now >= expires and self.pending is None:
-                self.pending = session, identity, executor.submit(read_profile, copy(client), identity)
+                cancelled = Event()
+                job = executor.submit(read_profile, copy(client), identity, cancelled)
+                self.pending = session, identity, job, cancelled
             if profile:
                 role = card.get("manualRole") or card.get("effectiveRole") or card["role"]
                 card["profile"] = describe_profile(profile, ids.get(card["championKey"]), role,

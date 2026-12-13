@@ -7,45 +7,29 @@ from textwrap import shorten
 
 from desktop.task_queue import QueueExecutor
 from worker import DDRAGON, get_json
-from desktop.draft_analysis import CAPABILITIES
+from desktop.voice_catalog import MATCH_TEXTS
 
 
 def clock(sec):
     return f"{int(sec//60)}:{int(sec%60):02d}"
 
 
-PAIR_NOTES = {
-    ("Sett", "Darius"): ("Сетт против Дариуса · Сохрани рывок R или притяжение E, чтобы уйти с края его Q.",
-                         "Не растягивай размен до пяти меток. Направляй центр W после оглушения от E."),
-    ("Darius", "Sett"): ("Дариус против Сетта · После его E смести Q так, чтобы задеть краем.",
-                         "Сместись в сторону от центра W Сетта. Притяжение лучше сохранить до его отхода."),
-    ("Jhin", "Caitlyn"): ("Джин против Кейтлин · Подготовь четвёртый выстрел к её подходу за миньоном.",
-                          "После её отскока E проверь линию для W по уже отмеченной цели."),
-    ("Jhin", "Ezreal"): ("Джин против Эзреаля · За миньонами легче перезарядиться вне линии его Q.",
-                        "Дождись перемещения E Эзреаля перед W по отмеченной цели."),
-}
-
-
-def pair_notes(me, enemy, own, other):
-    if (me, enemy) in PAIR_NOTES:
-        return list(PAIR_NOTES[me, enemy])
-    # Сопоставляем только опубликованные характеристики этих двух чемпионов.
-    a, b = own.get("stats", {}).get("attackrange"), other.get("stats", {}).get("attackrange")
+def pair_notes(own, other):
+    """До двух сравнений базовых характеристик на одном патче."""
+    mine, theirs = own.get("stats"), other.get("stats")
+    if not isinstance(mine, dict) or not isinstance(theirs, dict):
+        return []
     notes = []
-    if all(type(v) in (int, float) and 0 < v < 2000 for v in (a, b)) and a != b:
-        action = "Используй дистанцию для размена." if a > b else "Учитывай дистанцию при добивании."
-        notes.append(f"Дальность атаки {a:g} против {b:g}. {action}")
-    own_speed, enemy_speed = own.get("stats", {}).get("movespeed"), other.get("stats", {}).get("movespeed")
-    if all(type(v) in (int, float) and 0 < v < 1000 for v in (own_speed, enemy_speed)) and own_speed != enemy_speed:
-        action = "Есть запас для отхода." if own_speed > enemy_speed else "Оставь себе путь отхода."
-        notes.append(f"Базовая скорость {own_speed:g} против {enemy_speed:g}. {action}")
-    if len(notes) < 2:
-        for field, label in (("hp", "Здоровье"), ("armor", "Броня"), ("attackdamage", "Сила атаки")):
-            x, y = own.get("stats", {}).get(field), other.get("stats", {}).get(field)
-            if all(type(v) in (int, float) and 0 < v < 5000 for v in (x, y)) and x != y:
-                notes.append(f"{label} на первом уровне без бонусов · {x:g} против {y:g}")
-                if len(notes) == 2:
-                    break
+    for field, label, limit in (("attackrange", "Дальность атаки", 2000),
+                                ("movespeed", "Базовая скорость", 1000),
+                                ("hp", "Здоровье, ур. 1", 5000),
+                                ("armor", "Броня, ур. 1", 5000),
+                                ("attackdamage", "Сила атаки, ур. 1", 5000)):
+        a, b = mine.get(field), theirs.get(field)
+        if all(type(v) in (int, float) and 0 < v < limit for v in (a, b)) and a != b:
+            notes.append(f"{label} · {a:g} против {b:g}")
+            if len(notes) == 2:
+                break
     return notes
 
 
@@ -72,16 +56,12 @@ def reference(patch, champion, me=None):
             source = get_json(f"{DDRAGON}/cdn/{patch}/data/ru_RU/champion/{me}.json")
             own = source["data"][me]
             if source.get("version") == patch and own.get("id") == me:
-                tips = pair_notes(me, champion, own, details)
+                tips = pair_notes(own, details)
                 if tips:
                     pair = dict(me=me, enemy=champion, count=len(tips))
         except (OSError, KeyError, TypeError, ValueError, AttributeError):
             pass
-    topic = "allytips" if me == champion else "enemytips"
-    tips.extend(clean(tip, 96) for tip in details.get(topic, [])[:2-len(tips)])
-    if not tips:
-        tips = [name for name, heroes in CAPABILITIES.items() if champion in heroes][:2]
-    title = own["name"] + " против " + details["name"] if pair else details["name"]+" · базовые умения"
+    title = own["name"] + " · " + details["name"] if pair else details["name"] + " · базовые умения"
     return dict(title=title, lines=lines+tips, patch=patch, matchup=pair, source="Data Dragon")
 
 
@@ -191,7 +171,8 @@ class MatchTools:
         elif queue != 3140 or not self.target:
             self.plan = None
         lines = cards.get("advice", {}).get("lines") or []
-        tip = lines[0] if lines else None
+        # В журнал, очередь оповещений и API попадают только действующие фразы матча.
+        tip = lines[0] if lines and isinstance(lines[0], str) and lines[0] in MATCH_TEXTS else None
         if tip and tip != self.last_tip and not any(
                 entry["text"] == tip and stamp-entry["sec"] < 15 for entry in self.log):
             self.notify(("tip", tip, stamp), tip, "Подсказка", 8, 1)

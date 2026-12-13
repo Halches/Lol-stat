@@ -93,6 +93,34 @@ class JournalReleaseTests(unittest.TestCase):
         rejected=window.automation.dispatch(dict(method='set',control='overview_period',value='month'))
         self.assertFalse(rejected['ok'])
 
+    def test_legacy_custom_game_cannot_leak_through_filters_statistics_or_api(self):
+        from test_match_privacy import NOW, old_profile
+        window = self.window()
+        window.snapshot['homeProfile'] = old_profile()
+        window.paint_snapshot()
+        self.app.processEvents()
+        self.good(window, 'click', control='menu_history')
+        history = self.good(window, 'read', model='history')['data']
+        self.assertEqual(history['loaded'], 1)
+        self.assertEqual([m['id'] for m in history['matches']], ['EUW1_5'])
+        self.assertEqual(history['filteredMatches'], history['matches'])
+        self.assertEqual(history['filteredSummary']['games'], 1)
+        self.assertNotIn('history_match_EUW1_99_review', window.automation.registry.collect())
+        self.assertFalse(window.automation.dispatch(dict(method='set', control='history_filter_queue', value=0))['ok'])
+        self.assertFalse(window.automation.dispatch(dict(method='click', control='history_match_EUW1_99_review',
+                                                        allowHidden=True))['ok'])
+        profile = self.good(window, 'read', model='profile')['data']
+        self.assertEqual(profile['month']['days'], {NOW.day: 1})
+        self.assertEqual(profile['journalSummary']['wins'], 1)
+        self.assertEqual(self.good(window, 'read', model='summary')['data']['games'], 1)
+        self.good(window, 'click', control='menu_champions')
+        champions = self.good(window, 'read', model='champions')['data']
+        self.assertEqual(champions['loaded'], 1)
+        self.assertEqual([row['champion'] for row in champions['selection']['rows']], ['Ahri'])
+        self.good(window, 'select', control='champions_section', value='synergy')
+        synergy = self.good(window, 'read', model='champions')['data']['selection']['rows']
+        self.assertEqual([(r['champion'], r['ally']) for r in synergy], [('Ahri', 'Viktor')])
+
     def test_history_api_never_adds_filtered_rows_from_a_previous_profile(self):
         window=self.window()
         window.snapshot['homeProfile']={'profile':{'riot':'Other#EUW'},'matches':[],

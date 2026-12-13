@@ -62,7 +62,17 @@ class OverlayPreferences:
         self.opacity.valueChanged.connect(lambda value: self.change("opacity", value))
         self.inherit.toggled.connect(lambda on: self.change("scale", 0 if on else self.scale.value()))
         layout.addWidget(label("Во время матча", "captionStrong"))
+        self.tempo = self.choice(layout, "tempo_view", "Вид темпа игры", {
+            "classic": "Классический", "strip": "Темп · полоса",
+            "table": "Темп · таблица", "adaptive": "Темп · полоса и Tab",
+        }, "classic")
+        self.tempo.setToolTip("Можно закрепить полосу или таблицу. В режиме «Темп · полоса и Tab» таблица видна при удержании Tab.")
+        self.tempo_sample = self.toggle(layout, "tempo_sample", "Показать в приложении пример темпа по Tab")
+        self.tempo_sample.toggled.connect(self.update_tempo)
+        self.reflect_tempo()
+        self.tempo.currentIndexChanged.connect(self.update_tempo)
         self.compact = self.toggle(layout, "compact", "Показывать детали, пока нажат Tab", False)
+        self.compact.toggled.connect(self.update_tempo)
         self.tier = self.choice(layout, "tier", "Сравнение с рангом", {"off": "Выкл.", **TIER_RU}, "off")
         layout.addWidget(label("Фарм в минуту сравнивается с целью помощника. Средние ранга за матч берутся "
                                "из Lolalytics для этого чемпиона и позиции в EUW Solo/Duo.", "caption", wrap=True))
@@ -139,6 +149,27 @@ class OverlayPreferences:
         self.last_move = None
         self.undo.setToolTip("Сначала переместите карточку.")
         layout.addWidget(self.undo)
+
+    def tempo_view(self, tab=False):
+        selected = self.tempo.currentData()
+        if selected == "adaptive":
+            return "table" if tab else "strip"
+        return selected
+
+    def reflect_tempo(self):
+        active = self.tempo.currentData() == "adaptive"
+        self.tempo_sample.setEnabled(active)
+        self.tempo_sample.setToolTip("Только для примеров. Во время игры используйте Tab." if active
+                                     else "Сначала выберите вид «Темп · полоса и Tab».")
+        if not active:
+            with QSignalBlocker(self.tempo_sample):
+                self.tempo_sample.setChecked(False)
+
+    def update_tempo(self):
+        self.reflect_tempo()
+        self.owner.refresh_appearance()
+        self.owner.sync()
+        self.preview.animate()
 
     def select_profile(self):
         self.settings.setValue("overlays/manual_profile", self.profile.currentData())
@@ -361,6 +392,7 @@ class OverlayPreferences:
 
     def state(self):
         return dict(profile=self.active, role=self.match_role, selectedCard=self.target.currentData(),
+                    tempoView=self.tempo.currentData(), tempoSample=self.tempo_sample.isChecked(),
                     hotkeys=dict(zip(("history", "guide", "pin", "reset"), [w.currentData() for w in self.keys])),
                     conflicts=self.conflicts, compatible=self.safe_mode.isChecked(), trainingCS=self.training_goal.currentData(),
                     presets=PRESETS, readability={k:self.readability(k) for k in self.owner.desktop},

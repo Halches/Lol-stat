@@ -15,7 +15,10 @@ def get(url):
       if e.code==404: return None
       raise
   raise Exception('fail '+url)
-out=json.load(open('arena.json')) if os.path.exists('arena.json') else []
+out=[]
+if os.path.exists('arena.json'):
+  with open('arena.json', encoding='utf-8') as source:
+    out=json.load(source)
 have={g['id'] for g in out}
 pu=puuids(K)
 ids=set()
@@ -37,13 +40,16 @@ for m in new:
   for p in ps:
     w=mine.get(p['puuid'])
     if not w: continue
+    place=p.get('placement') or p.get('subteamPlacement')
+    if type(place) is not int or place<=0: continue
     mate=next((q for q in ps if q['puuid']!=p['puuid'] and q.get('playerSubteamId')==p.get('playerSubteamId')),{})
     out.append({'id':m,'who':w,'t':i['gameStartTimestamp']//1000,'dur':round(i['gameDuration']/60,1),'c':p['championName'],
-      'place':p.get('placement') or p.get('subteamPlacement'),'k':p['kills'],'d':p['deaths'],'a':p['assists'],
+      'place':place,'k':p['kills'],'d':p['deaths'],'a':p['assists'],
       'dmg':p['totalDamageDealtToChampions'],'pc':mate.get('championName'),
       'pn':f"{mate.get('riotIdGameName','')}#{mate.get('riotIdTagline','')}" if mate else ''})
 out.sort(key=lambda g:-g['t'])
-json.dump(out,open('arena.json','w'),ensure_ascii=False,separators=(',',':'))
+with open('arena.json','w',encoding='utf-8') as output:
+  json.dump(out,output,ensure_ascii=False,separators=(',',':'))
 print('arena total',len(out),file=sys.stderr)
 
 if os.environ.get('GITHUB_OUTPUT'):

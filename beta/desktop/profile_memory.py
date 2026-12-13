@@ -5,6 +5,8 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from time import time
 
+from match_history import journal_profile
+
 FIELDS = {'profile','ranks','weekly','matches','historyAvailable','historyHasMore','historyInterrupted',
           '_accountKey','trend','range','assetVersion','month','mastery'}
 
@@ -24,12 +26,14 @@ class ProfileMemory:
                     or not isinstance(data.get('_accountKey'),str) or not data['_accountKey']
                     or not isinstance(data.get('profile'),dict) or not data['profile'].get('riot')
                     or not isinstance(data.get('matches'),list)
-                    or not all(isinstance(row,dict) and isinstance(row.get('id'),str)
-                               and type(row.get('playedAt')) is int for row in data['matches'])
                     or not all(isinstance(data.get(k),dict) for k in ('ranks','weekly','trend','month'))):
                 return None
             data = {key:value for key,value in data.items() if key in FIELDS}
-            data['month']['days'] = {int(k):v for k,v in data['month'].get('days',{}).items()}
+            data = journal_profile(data)
+            if not all(isinstance(row.get('id'),str) and type(row.get('playedAt')) is int for row in data['matches']):
+                return None
+            if data['month']:
+                data['month']['days'] = {int(k):v for k,v in data['month'].get('days',{}).items()}
             return dict(data, savedAt=saved['savedAt'])
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
@@ -37,6 +41,7 @@ class ProfileMemory:
     def save(self, data):
         pending = None
         try:
+            data = journal_profile(data)
             self.path.parent.mkdir(parents=True,exist_ok=True)
             with NamedTemporaryFile('w',encoding='utf-8',dir=self.path.parent,delete=False) as file:
                 pending = Path(file.name)

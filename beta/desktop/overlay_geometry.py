@@ -76,3 +76,29 @@ def free_side(width, height, w, h, blocked):
             if not any(panel.intersects(rect) for rect in blocked):
                 return side, (x / (width - w), y / (height - h))
     return None
+
+
+def nearest_gap(width, height, w, h, preferred, blocked):
+    """Ближайшее свободное место. Позиция профиля при этом остаётся неизменной."""
+    dx, dy = width - w, height - h
+    if min(dx, dy) < 0:
+        return None
+    left, top = (round(d * v) for d, v in zip((dx, dy), preferred))
+    obstacles = [r.adjusted(-5, -5, 5, 5) for r in blocked]
+
+    def clear(x, y):
+        box = QRectF(x, y, w, h)
+        return not any(box.intersects(rect) for rect in obstacles)
+
+    if clear(left, top):
+        return preferred
+    xs, ys = {0, left, dx}, {0, top, dy}
+    for rect in obstacles:
+        xs.update((math.floor(rect.left()-w), math.ceil(rect.right())))
+        ys.update((math.floor(rect.top()-h), math.ceil(rect.bottom())))
+    candidates = sorted(((x-left)**2 + (y-top)**2, x, y)
+                        for x in xs if 0 <= x <= dx for y in ys if 0 <= y <= dy)
+    for _, x, y in candidates:
+        if clear(x, y):
+            return x/max(1, dx), y/max(1, dy)
+    return None

@@ -2,7 +2,7 @@
 import math
 import core
 
-from .voice_catalog import PHRASES, ROLES, TOPICS
+from .voice_catalog import ROLES, TOPICS
 
 
 class Catalog(core.Data):
@@ -86,98 +86,38 @@ class VoiceRules:
             self.engine.prev = None
             self.role = game.role
         previous = self.engine.prev
-        switches = {key: False for key in core.HINT_IDS}
-        for topic in TOPICS:
-            on = enabled(topic, game.role) and (not topic.roles or game.role in topic.roles)
-            if topic.key == "ganks":
-                switches.update({key: on for key in ("gank1", "gank2", "gank3")})
-            else:
-                switches[topic.key] = on
-        # Skills and CS use explicit free points / the user's goal below.
-        switches["skills"] = switches["cs_norm"] = False
-        # Six-level announcements belong to the lane's level switch.
-        switches["levels"] = False
+        switches = {topic.key: (not topic.roles or game.role in topic.roles) and enabled(topic, game.role)
+                    for topic in TOPICS}
         self.engine.enabled = switches
-        out = []
-        for hint in self.engine.tick(game):
-            phrase = self.phrase(hint, game)
-            if phrase:
-                out.append(phrase)
-        topics = {t.key: t for t in TOPICS}
-        level_on = game.role in topics["levels"].roles and enabled(topics["levels"], game.role)
-        if previous and previous.me and not game.me["dead"]:
-            if level_on and game.opp and previous.opp:
-                for level in (2, 3, 6):
-                    if previous.me["lvl"] < level <= game.me["lvl"] and game.opp["lvl"] < level:
-                        out.append(f"level_{level}")
-                    if previous.opp["lvl"] < level <= game.opp["lvl"] and game.me["lvl"] < level:
-                        out.append(f"enemy_level_{level}")
-        abilities = (raw.get("activePlayer") or {}).get("abilities") or {}
-        levels = [(abilities.get(key) or {}).get("abilityLevel") for key in "QWER"]
-        if (enabled(topics["skills"], game.role) and not game.me["dead"]
-                and all(type(v) is int and v >= 0 for v in levels)
-                and sum(levels) < game.me["lvl"]
-                and (previous is None or previous.me["lvl"] < game.me["lvl"])):
+        out = [hint.phrase for hint in self.engine.tick(game)]
+        self.valid_phrases = self.still_relevant(game, switches)
+        if "skills" in self.valid_phrases and (previous is None or previous.me["lvl"] < game.me["lvl"]):
             out.append("skills")
-        if (game.role in topics["cs_norm"].roles and enabled(topics["cs_norm"], game.role)
+        if (switches["cs_norm"]
                 and game.me["cs"] is not None and valid_number(cs_target) and cs_target > 0):
             for minute in (5, 10, 15):
                 if (0 <= game.t - minute * 60 <= 3 and (self.last_time is None or self.last_time < minute * 60)
                         and game.me["cs"] < cs_target * minute * .85):
                     out.append("cs")
         self.last_time = game.t
-        self.valid_phrases = self.still_relevant(game)
         result = []
         for phrase in out:
-            # Three legacy gank windows can overlap. Never repeat a recording immediately.
-            if game.t - self.last_phrase.get(phrase, -10000) >= (45 if phrase == "gank" else 20):
+            if phrase in self.valid_phrases and game.t - self.last_phrase.get(phrase, -10000) >= 20:
                 self.last_phrase[phrase] = game.t
                 result.append(phrase)
-        return result if not game.me["dead"] else []
+        return result
 
     @staticmethod
-    def still_relevant(game):
+    def still_relevant(game, switches):
         if game.me["dead"]:
             return set()
-        valid = set(PHRASES)
+        valid = {phrase for topic in TOPICS if switches[topic.key] for phrase in topic.phrases}
         if game.gold < 2000:
             valid.discard("hoard")
-        if any(item in (3330, 3340, 3363, 3364) for item in game.me["items"]):
-            valid.discard("trinket")
-        if 3340 not in game.me["items"]:
-            valid.discard("lens")
-        levels = [((game.raw.get("activePlayer") or {}).get("abilities", {}).get(k) or {}).get("abilityLevel") for k in "QWER"]
-        if not all(type(v) is int and v >= 0 for v in levels) or sum(levels) >= game.me["lvl"]:
+        abilities = game.raw["activePlayer"].get("abilities")
+        entries = [abilities.get(key) for key in "QWER"] if isinstance(abilities, dict) else []
+        levels = [entry.get("abilityLevel") for entry in entries if isinstance(entry, dict)]
+        if (len(levels) != 4 or not all(type(v) is int and v >= 0 for v in levels)
+                or sum(levels) >= game.me["lvl"]):
             valid.discard("skills")
-        for level in (2, 3, 6):
-            if not game.opp or game.me["lvl"] != level or game.opp["lvl"] >= level:
-                valid.discard(f"level_{level}")
-            if not game.opp or game.opp["lvl"] != level or game.me["lvl"] >= level:
-                valid.discard(f"enemy_level_{level}")
         return valid
-
-    @staticmethod
-    def phrase(hint, game):
-        key = hint.id
-        if key == "jungler":
-            champion = game.ejg["c"] if game.ejg else ""
-            return "jungler_early" if champion in core.JG_EARLY else "jungler_farm" if champion in core.JG_FARM else "jungler_normal"
-        if key == "early_ward":
-            return "ward_jungle" if game.role == "JUNGLE" else "ward_support" if game.role == "UTILITY" else "ward_lane"
-        if key in ("gank1", "gank2", "gank3"):
-            return "gank"
-        if key == "powerspike":
-            return "item" if hint.say.startswith("Собран ") else None
-        if key == "objectives":
-            for obj, name in (("elder", "Древний дракон"), ("dragon", "Дракон"),
-                              ("grubs", "Личинки"), ("herald", "Герольд"), ("baron", "Барон")):
-                for lead in (60, 30):
-                    # Don't play an inaccurate sixty-second recording after a long gap.
-                    if (hint.say.startswith(f"{name} через ")
-                            and lead - 2 <= int(hint.say.rsplit(" через ", 1)[1].split()[0]) <= lead):
-                        return f"{obj}_{lead}"
-            return None
-        if key == "inhib":
-            remaining = int(hint.text.rsplit("через ", 1)[1].split()[0])
-            return "inhib" if 58 <= remaining <= 60 else None
-        return key if key in PHRASES else None

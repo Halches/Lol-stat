@@ -1,4 +1,5 @@
 import json,glob,os
+from fetch import has_result
 def _seg(px,py,ax,ay,bx,by):
   dx,dy=bx-ax,by-ay;t=max(0,min(1,((px-ax)*dx+(py-ay)*dy)/(dx*dx+dy*dy)))
   return ((px-ax-t*dx)**2+(py-ay-t*dy)**2)**.5
@@ -22,7 +23,7 @@ for f in sorted(glob.glob(f'{D}/EUW1_*[0-9].json')):
   except Exception: continue
   if not x: continue
   i=x['info']
-  if i['queueId'] not in Q or i['gameDuration']<600: continue
+  if i['queueId'] not in Q or i['gameDuration']<600 or not has_result(i): continue
   tlf=f.replace('.json','_tl.json')
   try: tl=json.load(open(tlf)) if os.path.exists(tlf) else None
   except Exception: tl=None

@@ -707,8 +707,10 @@ class DraftProfilesTests(unittest.TestCase):
     def test_only_self_and_explicitly_visible_ally_are_read_even_when_old_result_finishes(self):
         team = [{"cellId": 0, "puuid": "slot-self"},
                 {"cellId": 1, "puuid": "hidden", "gameName": "Hidden", "tagLine": "EUW", "nameVisibilityType": "HIDDEN"},
-                {"cellId": 2, "puuid": "duo", "gameName": "Duo", "tagLine": "EUW", "nameVisibilityType": "VISIBLE"}]
-        enemy = {"cellId": 5, "puuid": "enemy", "gameName": "Enemy", "tagLine": "EUW", "nameVisibilityType": "VISIBLE"}
+                {"cellId": 2, "puuid": "duo", "gameName": "Duo", "tagLine": "EUW", "nameVisibilityType": "VISIBLE",
+                 "summonerInfo": {"privacy": "PUBLIC"}}]
+        enemy = {"cellId": 5, "puuid": "enemy", "gameName": "Enemy", "tagLine": "EUW", "nameVisibilityType": "VISIBLE",
+                 "summonerInfo": {"privacy": "PUBLIC"}}
         draft = {"gameId": 100, "localPlayerCellId": 0, "myTeam": team, "theirTeam": [enemy]}
         client = Mock(port=1234, token="test")
         client.__copy__ = Mock(return_value=client)
@@ -730,6 +732,7 @@ class DraftProfilesTests(unittest.TestCase):
             profiles.apply(roster, draft, client, executor, 102, {})
             self.assertEqual([bool(card.get("profile")) for card in roster["allies"]], [True, False, False])
             self.assertNotIn("profile", roster["enemies"][0])
+            self.assertEqual(set(profiles.cache), {None})
         self.assertEqual([call.args[0] for call in client.history.call_args_list], ["self", "duo"])
 
 

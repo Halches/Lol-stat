@@ -3,6 +3,8 @@ from collections import defaultdict
 import json
 import re
 
+from match_history import history_match
+
 MODES = {
     "ranked": ("Solo/Duo", {420}),
     "mayhem": ("ARAM Mayhem", {2400, 2401, 2403, 2405, 2410}),
@@ -26,7 +28,7 @@ SOURCES = {
 
 
 def mode_matches(matches, mode):
-    return [m for m in matches if mode == "all" or m.get("queue") in MODES[mode][1]]
+    return [m for m in matches if history_match(m) and (mode == "all" or m["queue"] in MODES[mode][1])]
 
 
 def mastery_rows(raw, catalog):
@@ -46,7 +48,7 @@ def mastery_rows(raw, catalog):
 
 def synergy_rows(matches):
     groups = defaultdict(list)
-    for match in matches:
+    for match in mode_matches(matches, "all"):
         if not match.get("portrait") or match.get("remake") or type(match.get("win")) is not bool:
             continue
         for ally in set(match.get("allies") or (match.get("review") or {}).get("allies", [])):

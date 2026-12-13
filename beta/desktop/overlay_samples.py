@@ -4,6 +4,8 @@ from textwrap import wrap
 from PySide6.QtGui import QFontMetrics, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 from PySide6.QtWidgets import QWidget
 from palette import BG, LINE_STRONG
+from overlay_text import fitted, money, number, text, trend
+from tempo_view import draw_tempo, example, tempo_model, tempo_size
 from desktop.voice_catalog import ROLES
 
 from overlay_themes import (
@@ -31,33 +33,6 @@ OBJECTIVES = (("Дракон", "0:48", "Личинки", "0:22", 1),
               ("Дракон", "3:24", "Барон Нашор", "2:16", 2))
 
 
-def money(value):
-    return f"{value:,}".replace(",", " ")
-
-
-def number(value, signed=False):
-    if value is None:
-        return "—"
-    return (f"{value:+.1f}" if signed and value else f"{value:.1f}").replace(".", ",")
-
-
-def fitted(value, width, size):
-    return QFontMetrics(hud_font(size)).elidedText(value, Qt.TextElideMode.ElideRight, int(width))
-
-
-def text(painter, value, rect, size=15, color=FOREGROUND, alignment=Qt.AlignmentFlag.AlignLeft):
-    factor = getattr(painter.device(), "font_factor", 1)
-    pixels = max(8, round(size*factor))
-    # Важны последние цифры цены и знак разницы. Сначала уменьшаем кегль в узкой ячейке.
-    floor = max(8, round(size*.79))
-    while pixels > floor and QFontMetrics(hud_font(pixels)).horizontalAdvance(value) > rect[2]:
-        pixels -= 1
-    painter.setFont(hud_font(pixels))
-    value = painter.fontMetrics().elidedText(value, Qt.TextElideMode.ElideRight, int(rect[2]))
-    painter.setPen(color)
-    painter.drawText(QRectF(*rect), alignment | Qt.AlignmentFlag.AlignVCenter, value)
-
-
 def purchase_source_lines(data):
     provider = data.get("provider") or ("Дальше по сборке" if data["source"] == "draft" else "Выбрано в магазине")
     metrics = QFontMetrics(hud_font(12))
@@ -82,10 +57,6 @@ def triangle(painter, x, y, direction, color, size=5):
     painter.drawPolygon(QPolygonF([QPointF(x + sx * size, y + sy * size) for sx, sy in points[direction]]))
 
 
-def trend(value):
-    return GOOD if value > 0 else BAD if value < 0 else MUTED
-
-
 def metric_rows(data, compact):
     rank, goal = data.get("rank"), data.get("csTarget")
     role = data.get("role")
@@ -93,7 +64,8 @@ def metric_rows(data, compact):
     kda = ("KDA" + (f" · {number(rank['kda'])}" if rank and rank.get("kda") is not None else ""),
            number(data.get("kdaRatio")), data.get("kdaDelta"))
     gold = ("Наличные", money(data["gold"]), None)
-    score = (f"Ур. {data['level']} · У / С / П", " / ".join(map(str, data["kda"])), None)
+    values = " / ".join(map(str, data["kda"])) if data.get("kda") else "—"
+    score = (f"Ур. {data['level']} · У / С / П", values, None)
     rows = []
     if role == "UTILITY":
         if "vision" in data:
@@ -122,6 +94,7 @@ class SampleCard(QWidget):
         self.theme = THEMES[DEFAULT_THEME]
         self.scale = 1
         self.compact = False
+        self.tempo_view = "classic"
         self.phase = 0
         self.demo_role = None
         self.font_factor = 1
@@ -146,6 +119,21 @@ class SampleCard(QWidget):
         self.updateGeometry()
         self.update()
 
+    def set_tempo_view(self, view):
+        if view != self.tempo_view:
+            self.tempo_view = view
+            self.updateGeometry()
+            self.update()
+
+    def tempo(self):
+        if self.tempo_view == "classic":
+            return None
+        content = getattr(self, "live_content", None)
+        if content is None:
+            return tempo_model(example(self.demo_role), self.tempo_view, self.compact)
+        if "csMinute" in (content.get("visual") or {}):
+            return tempo_model(content["visual"], self.tempo_view, self.compact)
+
     def set_compact(self, compact):
         if self.compact != compact:
             self.compact = compact
@@ -153,6 +141,9 @@ class SampleCard(QWidget):
             self.update()
 
     def sizeHint(self):
+        tempo = self.tempo()
+        if tempo:
+            return tempo_size(tempo) * self.scale
         width, height = self.dimensions[self.kind]
         if getattr(self, "live_content", None):
             if self.live_content.get("visual") is not None:
@@ -194,6 +185,11 @@ class SampleCard(QWidget):
     def paintEvent(self, _event):
         painter = QPainter(self)
         painter.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform)
+        tempo = self.tempo()
+        if tempo:
+            painter.scale(self.scale, self.scale)
+            draw_tempo(self, painter, tempo)
+            return
         content = getattr(self, "live_content", None)
         if content and content.get("visual") is not None:
             painter.scale(self.scale, self.scale)

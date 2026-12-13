@@ -9,6 +9,7 @@ from desktop.champion_stats import MODES
 from dashboard_charts import MONTHS, RANK_NAMES, MonthChart, RankChart, ResultBar, rank_emblem
 from widgets import button, icon_label, label, panel
 from worker import DDRAGON
+from match_history import history_match, journal_profile
 from connection import connection_view
 from navigation import navigation_icon
 from palette import ACCENT, BAD, GOOD, LINE, MUTED, PANEL
@@ -39,7 +40,7 @@ def match_cs_rate(item):
 def filter_matches(matches, champion="", result="all", queue="all"):
     """Apply the same history criteria to the current snapshot or visible list."""
     champion = str(champion or "").strip().casefold()
-    return [item for item in matches if isinstance(item, dict)
+    return [item for item in matches if history_match(item)
             and (not champion or any(champion in str(item.get(key) or "").casefold()
                                      for key in ("champion", "portrait")))
             and (result == "all" or item.get("win") is (result == "win"))
@@ -520,7 +521,8 @@ class MatchList(QWidget):
         layout.addWidget(self.count)
 
     def populate(self, matches, available, has_more=False):
-        self.matches, self.has_more, self.available = list(matches), bool(has_more), bool(available)
+        self.matches = [row for row in matches if history_match(row)]
+        self.has_more, self.available = bool(has_more), bool(available)
         if not self.overview:
             selected = self.filter_queue.currentData()
             choices = sorted({item["queue"] for item in self.matches if type(item.get("queue")) is int})
@@ -752,6 +754,7 @@ class Dashboard(QWidget):
         self.paint_summary()
 
     def populate(self, data, connection=None):
+        data = journal_profile(data)
         self.data = data
         info = connection or connection_view({"homeProfile": data, "phase": "offline"})
         self.connection_title.setText(info["title"])

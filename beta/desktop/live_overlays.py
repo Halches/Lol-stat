@@ -63,11 +63,15 @@ def live_cards(raw, catalog, role="", build=None, quick_buy=None, *, options=Non
     metrics["targetSource"] = "Цель помощника" if goal else None
     metrics["csTarget"] = goal
     metrics["csDelta"] = round(rate - goal, 1) if goal and rate is not None else None
-    metrics["kdaRatio"] = round((me["k"] + me["a"]) / max(1, me["d"]), 1)
+    if metrics["scoreKnown"]:
+        metrics["kdaRatio"] = round((me["k"] + me["a"]) / max(1, me["d"]), 1)
+    else:
+        metrics.update(kda=None, kdaRatio=None)
+        cards["metrics"]["lines"][1] = "KDA: —"
     rank = comparison(game, options.get("tier")) if comparison and not (limited or practice) else None
     metrics["rank"] = rank
     metrics["kdaDelta"] = (round(metrics["kdaRatio"] - rank["kda"], 1)
-                           if rank and rank.get("kda") is not None else None)
+                           if metrics["scoreKnown"] and rank and rank.get("kda") is not None else None)
     if rank and rank.get("games"):
         cards["metrics"]["lines"].append(
             f"{rank['name']} · {rank['games']} игр · за матч {rank['cs']} CS, {rank['gold']} золота · KDA {rank['kda']}")

@@ -277,6 +277,22 @@ class NewSettingsTests(unittest.TestCase):
             self.assertEqual(surface.decoration.size(),surface.size())
             self.assertFalse(surface.decoration.grab().isNull())
 
+    def test_retired_assistant_ids_are_unavailable_even_to_hidden_api_actions(self):
+        self.call('click', control='menu_assistant')
+        self.call('click', control='assistant_phrases_expand')
+        phrases = self.call('read', model='assistant')['data']['phrases']
+        self.assertEqual(set(phrases), voice.MATCH_PHRASES)
+        self.assertEqual(phrases['skills']['text'], 'Очко умения.')
+        self.assertEqual(phrases['early_deaths']['text'], 'Две ранние смерти.')
+        self.assertEqual(phrases['item']['text'], 'Собран предмет.')
+        self.assertEqual(phrases['hoard']['text'], 'Две тысячи золота или больше.')
+        for key in ('assistant_top_ganks', 'assistant_top_levels', 'assistant_common_trinket',
+                    'assistant_example_top_ganks', 'assistant_phrase_level_6', 'assistant_phrase_enemy_level_2_text',
+                    'assistant_phrase_gank_sound', 'assistant_phrase_jg_seen_voice'):
+            result = self.window.automation.dispatch(dict(method='click', control=key, allowHidden=True))
+            self.assertFalse(result['ok'], key)
+            self.assertEqual(result['error']['code'], 'unknown_control')
+
     def test_each_phrase_has_independent_output_channels_and_reset(self):
         self.call('click',control='menu_assistant')
         self.call('click',control='assistant_phrases_expand')
@@ -290,10 +306,10 @@ class NewSettingsTests(unittest.TestCase):
         self.assertIn('золота',assistant.text_message)
         model=self.call('read',model='assistant')['data']
         self.assertEqual(model['phrases']['hoard']['channels'],{'voice':False,'text':True,'sound':True})
-        self.assertEqual(model['phrases']['trinket']['channels'],{'voice':True,'text':False,'sound':False})
+        self.assertEqual(model['phrases']['skills']['channels'],{'voice':True,'text':False,'sound':False})
         self.call('click',control='assistant_phrase_hoard_reset')
         model=self.call('read',model='assistant')['data']
-        self.assertEqual(model['phrases']['hoard']['channels'],model['phrases']['trinket']['channels'])
+        self.assertEqual(model['phrases']['hoard']['channels'],model['phrases']['skills']['channels'])
 
     def test_live_portraits_request_actual_champion_and_use_preview_dimensions(self):
         from overlay_samples import SampleCard
