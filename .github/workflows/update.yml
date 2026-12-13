@@ -2,67 +2,193 @@ name: Обновление игр
 
 on:
   schedule:
-    - cron: "13,43 * * * *"
+    # Один проход по расписанию, без смены кода внутри задания.
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
     inputs:
       test_fire:
-        description: "Проверить запуск обновления в Claude без новых игр"
+        description: "Дополнительно запустить обновление сайта в Claude"
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  pages: write
+permissions: {}
 
 concurrency:
   group: update-games
   cancel-in-progress: false
 
 jobs:
-  update:
-    runs-on: ubuntu-latest
-    timeout-minutes: 350
+  check:
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
-      - name: Проверить ключ
-        id: key
-        env:
-          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-        run: |
-          if [ -z "$RIOT_API_KEY" ]; then
-            echo "::notice::Секрет RIOT_API_KEY не задан, пропускаю."
-            echo "ok=0" >> "$GITHUB_OUTPUT"
-          else
-            echo "ok=1" >> "$GITHUB_OUTPUT"
-            K=$(printf '%s' "$RIOT_API_KEY" | tr -d '[:space:]"')
-            if ! printf '%s' "$K" | grep -Eq '^RGAPI-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
-              echo "::warning::Проверьте формат секрета RIOT_API_KEY."
-            fi
-          fi
-
-      - uses: actions/checkout@v4
-        if: steps.key.outputs.ok == '1'
-
-      - uses: actions/setup-python@v5
-        if: steps.key.outputs.ok == '1'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: "3.12"
-
-      - name: Проверить сборку сайта без сети
-        if: steps.key.outputs.ok == '1'
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
+      - name: Проверить сайт автономно
         run: python -m unittest discover -s tools/tests -v
 
-      - name: Проверять завершённые игры каждые 10 минут (около 5,5 часа)
-        if: steps.key.outputs.ok == '1'
+  collect:
+    needs: check
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    outputs:
+      mode: ${{ steps.collect.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
+      - name: Проверить завершённые игры
+        id: collect
         working-directory: tools
         env:
           RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-          INCREMENTAL: "1"
+          INCREMENTAL: '1'
+        run: bash update_loop.sh
+      - name: Получить справочники и обезличить статистику
+        if: steps.collect.outputs.mode == 'full'
+        working-directory: tools
+        run: |
+          python catalogs.py
+          python analyze.py
+          python fetch.py --acknowledge
+      - name: Получить ранги и мастерство
+        if: steps.collect.outputs.mode == 'full'
+        working-directory: tools
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+        run: python build.py --refresh-only
+      - name: Отобрать данные без исходных ответов и кеша
+        if: steps.collect.outputs.mode != ''
+        env:
+          MODE: ${{ steps.collect.outputs.mode }}
+        run: python tools/site_transfer.py "$RUNNER_TEMP/input" "$MODE" input
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.collect.outputs.mode != ''
+        with:
+          name: site-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/input
+          retention-days: 1
+          if-no-files-found: error
+
+  build:
+    needs: collect
+    if: needs.collect.outputs.mode != ''
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      MODE: ${{ needs.collect.outputs.mode }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
+      - name: Установить проверенный пакет изображений
+        if: env.MODE == 'full'
+        run: |
+          python -m pip install --require-hashes --only-binary=:all: --no-deps -r tools/requirements-site.txt
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-input-${{ github.run_id }}
+          path: ${{ runner.temp }}/input
+      - run: python tools/site_transfer.py "$RUNNER_TEMP/input" "$MODE" input --restore
+      - name: Собрать сайт и справочник приложения
+        if: env.MODE == 'full'
+        working-directory: tools
+        run: |
+          python icons.py
+          if python -c "import json,time,sys;t=json.load(open('lola.json')).get('_t','2000-01-01');sys.exit(0 if time.time()-time.mktime(time.strptime(t,'%Y-%m-%d'))>3*86400 else 1)"; then
+            python lola.py || echo "::warning::Использую сохранённые средние"
+          fi
+          python build.py --assemble
+          python make_data.py
+      - run: python tools/site_transfer.py "$RUNNER_TEMP/output" "$MODE" output
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: site-output-${{ github.run_id }}
+          path: ${{ runner.temp }}/output
+          retention-days: 1
+          if-no-files-found: error
+
+  publish:
+    needs: [collect, build]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      changed: ${{ steps.commit.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: site-output-${{ github.run_id }}
+          path: ${{ runner.temp }}/output
+      - name: Сверить состав и повторить сборку по исходному шаблону
+        env:
+          MODE: ${{ needs.collect.outputs.mode }}
+        run: python3 tools/site_transfer.py "$RUNNER_TEMP/output" "$MODE" output --restore
+      - name: Сохранить только проверенные файлы
+        id: commit
+        run: |
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -q -m 'Обновить завершённые игры и очередь'
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Записать результат без перезаписи появившихся изменений
+        if: steps.commit.outputs.changed == 'true'
+        env:
           GH_TOKEN: ${{ github.token }}
+        run: git -c credential.helper= -c 'credential.helper=!gh auth git-credential' push origin HEAD:refs/heads/main
+
+  pages:
+    needs: [collect, publish]
+    if: needs.collect.outputs.mode == 'full' && needs.publish.outputs.changed == 'true'
+    permissions:
+      pages: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Запросить сборку GitHub Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" --silent
+
+  claude:
+    needs: check
+    if: github.event_name == 'workflow_dispatch' && inputs.test_fire == true
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Вызвать интеграцию по ручному запросу
+        env:
           FIRE_URL: ${{ secrets.CLAUDE_FIRE_URL }}
           FIRE_TOKEN: ${{ secrets.CLAUDE_FIRE_TOKEN }}
-          TEST_FIRE: ${{ inputs.test_fire || false }}
-        run: |
-          pip install --quiet pillow
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          bash update_loop.sh
+        run: python3 tools/fire.py

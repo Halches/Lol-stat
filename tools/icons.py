@@ -1,19 +1,29 @@
-import json,os,io,base64,urllib.request
+import json,os,io,base64,re
 from PIL import Image
+from site_http import public_bytes
 V=open('dd/ver').read().strip()
+Image.MAX_IMAGE_PIXELS = 4096 * 4096
 os.makedirs('img',exist_ok=True)
 games=json.load(open('games.json'))
 champ=json.load(open('dd/champion.json'))['data']
 lower={k.lower():k for k in champ}
 def fetch(url,path):
+  if not re.fullmatch(r'img/[a-zA-Z0-9_-]{1,80}\.png',path):
+    raise ValueError('Неверное имя изображения')
   if not os.path.exists(path):
     try:
-      urllib.request.urlretrieve(url,path)
+      raw=public_bytes(url)
+      with Image.open(io.BytesIO(raw),formats=['PNG']) as source:
+        if max(source.size)>4096:
+          raise ValueError('Слишком большое изображение')
+        source.verify()
+      with open(path,'wb') as output:
+        output.write(raw)
     except Exception as e:
-      print('miss',url,e); return None
+      print('Изображение недоступно',type(e).__name__); return None
   return path
 def enc(path,size):
-  im=Image.open(path).convert('RGBA').resize((size,size),Image.LANCZOS)
+  im=Image.open(path).convert('RGBA').resize((size,size),Image.Resampling.LANCZOS)
   b=io.BytesIO(); im.save(b,'WEBP',quality=80); return 'data:image/webp;base64,'+base64.b64encode(b.getvalue()).decode()
 out={'c':{},'i':{},'s':{},'r':{},'names':{}}
 if os.path.exists('icons.json'):
@@ -54,7 +64,7 @@ for r in {x for g in games for m in g['me'] for x in (m['keystone'],m['sec'])}:
     if p: out['r'][r]=enc(p,28); out['rnames'][r]=perk[r]['name']
 p=fetch(f'https://ddragon.leagueoflegends.com/cdn/{V}/img/map/map11.png','img/map11.png')
 if p:
-  im=Image.open(p).convert('RGB').resize((420,420),Image.LANCZOS); b=io.BytesIO(); im.save(b,'WEBP',quality=70)
+  im=Image.open(p).convert('RGB').resize((420,420),Image.Resampling.LANCZOS); b=io.BytesIO(); im.save(b,'WEBP',quality=70)
   out['map']='data:image/webp;base64,'+base64.b64encode(b.getvalue()).decode()
 for r in {x for g in games for m in g['me'] for x in m.get('perks',[])[:1]}:
   if r in perk and r not in out['r']:
@@ -65,12 +75,10 @@ TIER={'IRON':'Железо','BRONZE':'Бронза','SILVER':'Серебро','G
 out.setdefault('emb',{})
 for t,ru in TIER.items():
   if ru in out['emb']: continue
-  p=f'img/emb_{t}.png'
-  try:
-    if not os.path.exists(p): open(p,'wb').write(urllib.request.urlopen(urllib.request.Request(f'https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-static-assets/global/default/images/ranked-emblem/emblem-{t.lower()}.png',headers={'User-Agent':'curl/8'}),timeout=30).read())
-  except Exception as e: print('miss emblem',t,e); continue
+  p=fetch(f'https://raw.communitydragon.org/latest/plugins/rcp-fe-lol-static-assets/global/default/images/ranked-emblem/emblem-{t.lower()}.png',f'img/emb_{t}.png')
+  if not p: continue
   im=Image.open(p).convert('RGBA');im=im.crop(im.getbbox());w,h=im.size;S=max(w,h)
-  sq=Image.new('RGBA',(S,S));sq.paste(im,((S-w)//2,(S-h)//2));sq=sq.resize((112,112),Image.LANCZOS)
+  sq=Image.new('RGBA',(S,S));sq.paste(im,((S-w)//2,(S-h)//2));sq=sq.resize((112,112),Image.Resampling.LANCZOS)
   b=io.BytesIO();sq.save(b,'WEBP',quality=85);out['emb'][ru]='data:image/webp;base64,'+base64.b64encode(b.getvalue()).decode()
 json.dump(out,open('icons.json','w'),ensure_ascii=False,separators=(',',':'))
 print(len(out['c']),len(out['i']),os.path.getsize('icons.json'))

@@ -10,7 +10,7 @@ from desktop.connection import connection_view
 
 def profile(key='one', matches=None):
     return dict(_accountKey=key,profile={'riot':key+'#EUW','level':100},ranks={},weekly={},trend={},
-                month={'days':{1:2}},matches=matches or [],historyAvailable=True,
+                month={'year':2026,'month':1,'today':1,'days':{1:2}},matches=matches or [],historyAvailable=True,
                 historyInterrupted=False,historyHasMore=False,assetVersion='16.23.1',range=[1,2])
 
 

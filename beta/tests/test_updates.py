@@ -73,12 +73,14 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(service.UpdateError):
             service.expected_digest(replace(item, checksum_url=None))
 
-    def test_download_verifies_size_hash_and_progress(self):
+    @patch.object(service, "confirm_build")
+    def test_download_verifies_size_hash_and_progress(self, proof):
         with TemporaryDirectory() as directory, patch.object(service, "update_root", return_value=Path(directory)):
             progress = Mock()
             with patch.object(service, "open_download", return_value=BytesIO(EXE)):
                 result = service.download_release(release(), progress)
             self.assertEqual(Path(result["candidate"]).read_bytes(), EXE)
+            proof.assert_called_once_with(release(), DIGEST)
             progress.assert_called_with(len(EXE), len(EXE))
             for data in (b"bad", EXE[:-1], b"ZZ" + EXE[2:], EXE + b"extra"):
                 with self.subTest(data=len(data)), patch.object(service, "open_download", return_value=BytesIO(data)):
@@ -86,7 +88,8 @@ class ReleaseTests(unittest.TestCase):
                         service.download_release(release())
             self.assertFalse(list(Path(directory).rglob("*.part")))
 
-    def test_invalid_digest_rejects_same_size_executable(self):
+    @patch.object(service, "confirm_build")
+    def test_invalid_digest_rejects_same_size_executable(self, proof):
         with TemporaryDirectory() as directory, patch.object(service, "update_root", return_value=Path(directory)), \
                 patch.object(service, "open_download", return_value=BytesIO(b"MZ" + b"x" * (len(EXE) - 2))):
             with self.assertRaises(service.UpdateError):

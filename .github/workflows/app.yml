@@ -3,76 +3,105 @@ name: Сборка основной версии LoL Helper
 on:
   push:
     branches: [main]
-    paths: ['beta/desktop/**', 'beta/tests/**', 'beta/web/loadout.json', 'beta/RELEASE_NOTES.txt', 'beta/core.py', 'beta/lcu.py', 'beta/match_history.py', 'beta/player_comments.py', 'beta/player_traits.py', 'beta/profile_ranks.py', 'beta/rank_labels.py', 'beta/rune_catalog.py', 'beta/tab_detect.py', '.github/workflows/app.yml']
+    paths: ['beta/desktop/**', 'beta/tests/**', 'beta/web/loadout.json', 'beta/RELEASE_NOTES.txt', 'beta/*.py', 'beta/windows.lock', 'beta/ci/**', '.github/workflows/app.yml']
   workflow_dispatch:
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: build-app
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: windows-latest
-    timeout-minutes: 30
-    defaults:
-      run:
-        shell: pwsh
-    env:
-      PYTHONUTF8: '1'
-      PYTHONPATH: '${{ github.workspace }}/beta'
-      QT_QPA_PLATFORM: offscreen
+  verify:
+    if: github.repository == 'Halches/Lol-stat' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      run: ${{ steps.source.outputs.run }}
+      artifact: ${{ steps.source.outputs.artifact }}
+      version: ${{ steps.file.outputs.version }}
+      digest: ${{ steps.file.outputs.digest }}
+      notes: ${{ steps.file.outputs.notes }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.12'
-      - name: Зависимости
-        run: |
-          python -m pip install PySide6-Essentials==6.12.0 Pillow==13.0.0 opencv-python-headless==4.11.0.86 numpy==2.2.6 pyinstaller==6.22.3
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Версия и ресурсы
-        run: |
-          $v = python -c "from desktop.app_version import VERSION; from desktop.update_service import version_number; assert version_number(VERSION); print(VERSION)"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          "VERSION=$v" | Out-File $env:GITHUB_ENV -Append
-          New-Item -ItemType Directory -Path beta/.state -Force | Out-Null
-          python beta/desktop/worker.py --catalog beta/.state/catalog.json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -c "from desktop.voice_audio import VoicePack; p=VoicePack(); assert len(p.voices)==5, 'Incomplete voice pack'; print('Voice pack: OK')"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Проверки
-        run: |
-          python -m unittest discover -s beta/tests -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Сборка и проверка EXE
-        working-directory: beta
-        run: |
-          python -m PyInstaller --noconfirm --workpath .state/qt-build --distpath out desktop/qt.spec
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $p = Start-Process out/LoLHelperBeta-Qt.exe -ArgumentList '--smoke' -WindowStyle Hidden -PassThru
-          if (-not $p.WaitForExit(120000)) { throw 'Smoke check timeout' }
-          if ($p.ExitCode -ne 0) { throw 'Smoke check failed' }
-          # Keep the stable asset name expected by installed v3 clients.
-          Copy-Item out/LoLHelperBeta-Qt.exe out/LoLHelper.exe
-          $hash = (Get-FileHash out/LoLHelper.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-          "$hash  LoLHelper.exe" | Set-Content out/SHA256SUMS.txt -Encoding ascii
-      - uses: actions/upload-artifact@v4
-        with:
-          name: LoLHelper-${{ env.VERSION }}
-          path: |
-            beta/out/LoLHelper.exe
-            beta/out/SHA256SUMS.txt
-      - name: Выпуск для обновления приложения
+          persist-credentials: false
+      - name: Сопоставить дерево с проверенным PR
+        id: source
         env:
           GH_TOKEN: ${{ github.token }}
+        run: python3 -I beta/ci/release_gate.py source
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          artifact-ids: ${{ steps.source.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: candidate
+      - name: Проверить файлы без запуска
+        id: file
+        run: python3 -I beta/ci/release_gate.py file
+
+  record:
+    needs: verify
+    name: LoLHelper ${{ needs.verify.outputs.version }} ${{ needs.verify.outputs.digest }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    steps:
+      - name: Закрепить хеш за коммитом отдельно от выпуска
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          HASH: ${{ needs.verify.outputs.digest }}
         run: |
-          gh release view $env:VERSION *> $null
-          if ($LASTEXITCODE -eq 0) { throw 'Version already published. Increase desktop/app_version.py before releasing.' }
-          # A draft prevents clients seeing an incomplete pair of assets.
-          gh release create $env:VERSION beta/out/LoLHelper.exe beta/out/SHA256SUMS.txt --draft --title "LoL Helper $env:VERSION" --notes-file beta/RELEASE_NOTES.txt --target $env:GITHUB_SHA
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          gh release edit $env:VERSION --draft=false --latest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$HASH" =~ ^[0-9a-f]{64}$ ]]
+          gh api --silent "repos/$GITHUB_REPOSITORY/statuses/$GITHUB_SHA" \
+            -f state=success -f context="LoLHelper/app.yml/$VERSION" -f description="$HASH" \
+            -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+
+  publish:
+    needs: [verify, record]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.verify.outputs.run }}
+          artifact-ids: ${{ needs.verify.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: candidate
+      - name: Опубликовать ровно проверенную пару файлов
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          HASH: ${{ needs.verify.outputs.digest }}
+          NOTES: ${{ needs.verify.outputs.notes }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ && "$HASH" =~ ^[0-9a-f]{64}$ && "$NOTES" =~ ^[0-9a-f]{64}$ ]]
+          [[ "$(tr -d '\r\n' < candidate/SHA256SUMS.txt)" == "$HASH  LoLHelper.exe" ]]
+          printf '%s  candidate/LoLHelper.exe\n' "$HASH" | sha256sum --check -
+          gh api -H 'Accept: application/vnd.github.raw+json' "repos/$GH_REPO/contents/beta/RELEASE_NOTES.txt?ref=$GITHUB_SHA" > notes.txt
+          printf '%s  notes.txt\n' "$NOTES" | sha256sum --check -
+          if gh release view "$VERSION" >/dev/null 2>&1 || gh api --silent "repos/$GH_REPO/git/ref/tags/$VERSION" 2>/dev/null; then
+            echo "Версия уже существует"
+            exit 1
+          fi
+          gh release create "$VERSION" candidate/LoLHelper.exe candidate/SHA256SUMS.txt --draft \
+            --title "LoL Helper $VERSION" --notes-file notes.txt --target "$GITHUB_SHA"
+          gh release edit "$VERSION" --draft=false --latest

@@ -1,17 +1,20 @@
 """Windows shell for the beta companion."""
+import re
 import sys
 from time import monotonic
 from urllib.parse import urlsplit
 
-from PySide6.QtCore import QMargins, QRect, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl
+from PySide6.QtCore import QEvent, QMargins, QRect, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QBoxLayout, QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout,
+    QApplication, QBoxLayout, QCheckBox, QComboBox, QCompleter, QFrame, QGridLayout, QHBoxLayout,
     QLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget,
 )
 
 from desktop.auto_import import AutoImport
 from desktop.coach import CoachPage
+from desktop.local_access import MODE_KEY, MODES as API_MODES, LocalAccess
+from desktop.profile_memory import RETENTION, Privacy, ProfileMemory
 from desktop.rune_guard import RuneGuard
 from artwork import Artwork, DraftHero, loadout_catalog
 from automation import AutomationServer, main as automation_main
@@ -86,7 +89,6 @@ class Window(QWidget):
         self.setMinimumWidth(670)
         self.resize(1570, 940)
         self.setWindowIcon(QIcon(str(logo_path())))
-        self.companion = Companion()
         self.executor = QueueExecutor(max_workers=1, priority=5)
         self.preview_executor = QueueExecutor(max_workers=1, priority=60)
         if "--smoke" in sys.argv:
@@ -97,8 +99,14 @@ class Window(QWidget):
             self.settings = QSettings(self.smoke_settings.filePath("settings.ini"), QSettings.Format.IniFormat)
         else:
             self.settings = QSettings("LoL Helper", "Closed Beta")
+        self.local_access = LocalAccess(self.settings)
+        self.privacy = Privacy(self.settings)
+        smoke = getattr(self, "smoke_settings", None)
+        self.profile_memory = ProfileMemory(smoke.filePath("last-profile.json") if smoke else None, privacy=self.privacy)
+        self.companion = Companion(profile_memory=self.profile_memory)
+        self.companion.rank_history.privacy = self.privacy
         self.auto_import = AutoImport(self)
-        self.companion.rune_guard = RuneGuard()
+        self.companion.rune_guard = RuneGuard(privacy=self.privacy)
         self.formulas = FormulaHost(self)
         self.assistant = Assistant(self.settings, self.companion, self,
                                    running="--probe" not in sys.argv and "--smoke" not in sys.argv)
@@ -353,6 +361,7 @@ class Window(QWidget):
         self.notice_home.addWidget(self.notice)
 
         self.settings_panel = self.build_settings()
+        self.settings_panel.installEventFilter(self)
         self.profile_rail.queue.currentIndexChanged.connect(self.sync_profile_queue)
         self.dashboard.queue.currentIndexChanged.connect(self.sync_chart_queue)
         self.settings_elsewhere = self.slot(layout)
@@ -370,7 +379,10 @@ class Window(QWidget):
         if not self.probe and "--smoke" not in sys.argv:
             self.timer.timeout.connect(self.poll)
             self.timer.start(225)
-        self.automation = AutomationServer(self)
+        self.automation = AutomationServer(self, directory=smoke.filePath("automation") if smoke else None)
+        self.automation.add("security_mode", "Доступ к локальному API", self.security_mode, "choice")
+        self.automation.add("privacy_retention", "Срок использования офлайн-копий", self.privacy_retention, "choice")
+        self.automation.add("site_auto_review", self.site_auto_review.text(), self.site_auto_review, "checkbox")
         self.auto_import.register(self.automation)
         self.coach.register(self.automation)
         self.formulas_page.register(self.automation)
@@ -387,6 +399,7 @@ class Window(QWidget):
             ("connection_voice", self.dashboard.voice),
             ("build_example", self.build_example),
             ("settings_advanced", self.settings_advanced),
+            ("settings_privacy", self.settings_privacy),
             ("overlay_laboratory", self.overlays.laboratory_toggle),
             ("navigation_toggle", self.navigation_toggle),
             ("journal_primary", self.journal_banner.action),
@@ -472,8 +485,8 @@ class Window(QWidget):
         self.live_feed.changed.connect(self.update_live_cards)
         self.home_active = None
         self.paint_snapshot()
-        if self.auto_open_review:
-            self.automation.start()
+        if self.auto_open_review and self.local_access.mode != "off" and not self.automation.start():
+            self.security_hint.setText("Не удалось запустить локальный API. Закройте и снова откройте помощник.")
 
     def update_live_cards(self, contents):
         context = overlay_context(self.companion)
@@ -618,7 +631,7 @@ class Window(QWidget):
     def place_overlay_preferences(self):
         target = self.overlays_page_layout if self.home_active and self.home_page == "overlays" else self.settings_panel.layout()
         if self.overlays.preferences.parentWidget() is not target.parentWidget():
-            target.insertWidget(0 if target is self.overlays_page_layout else 1, self.overlays.preferences)
+            target.insertWidget(0 if target is self.overlays_page_layout else 3, self.overlays.preferences)
         self.overlays.preferences.show()
 
     def toggle_navigation(self):
@@ -800,7 +813,8 @@ class Window(QWidget):
                         self.navigation_toggle, self.scroll, self.journal_banner.action, self.dashboard.queue,
                         self.dashboard.matches.latest, self.dashboard.matches.history, self.dashboard.summary_period,
                         self.champion_input, self.role_input, self.preview_button,
-                        *self.choice_widgets, self.build_source_button, self.site, self.save_button, self.site_button,
+                        *self.choice_widgets, self.build_source_button,
+                        self.settings_privacy, self.security_mode, self.privacy_retention,
                         self.overlays.preferences_model.profile,
                         *(control for key in self.overlays.gallery.order for control in
                           (self.overlays.desktop[key], self.overlays.gallery.configure[key])),
@@ -808,6 +822,7 @@ class Window(QWidget):
                         *(widget for key, (_, widget, _) in self.overlays.preferences_model.controls.items()
                           if key != "overlay_profile"),
                         self.overlays.laboratory_toggle, self.overlays.desktop_preview,
+                        self.settings_advanced, self.site, self.save_button, self.site_button, self.site_auto_review,
                         *self.assistant_page.focus_controls(),
                         self.updates_page.action, self.updates_page.github]
             for before, after in zip(controls, controls[1:]):
@@ -970,6 +985,7 @@ class Window(QWidget):
         contents.setSpacing(12)
         self.home_import_slot = self.slot(contents)
         self.home_import_slot.addWidget(self.auto_import.bar)
+        self.build_privacy(contents)
         contents.addWidget(self.overlays.preferences)
         contents.addWidget(label("Игровые параметры сохраняются сразу при изменении.", "homeSecondary", wrap=True))
         self.settings_advanced = button("Дополнительно · сайт разбора матчей", lambda: None, "tab")
@@ -991,6 +1007,7 @@ class Window(QWidget):
         site_group.setSpacing(6)
         site_label = label("Адрес закрытого сайта", "homeField")
         self.site = QLineEdit(self.settings.value("site", "", type=str))
+        self.site.setMaxLength(512)
         self.site.setPlaceholderText("http://127.0.0.1:8000")
         self.site.returnPressed.connect(self.save)
         site_label.setBuddy(self.site)
@@ -1005,7 +1022,108 @@ class Window(QWidget):
         site_actions.addWidget(self.save_button)
         site_actions.addWidget(self.site_button)
         site_contents.addLayout(site_actions)
+        self.site_auto_review = QCheckBox("Открывать разбор после матча")
+        self.site_auto_review.setAccessibleDescription(
+            "Браузер передаст номер завершённого матча сохранённому сайту. Для нового адреса нужно новое согласие.")
+        site_contents.addWidget(self.site_auto_review)
+        self.site_hint = label("", "homeSecondary", wrap=True)
+        site_contents.addWidget(self.site_hint)
+        self.site.textChanged.connect(self.refresh_review_consent)
+        self.site_auto_review.toggled.connect(self.set_review_consent)
+        self.refresh_review_consent()
         return settings_panel
+
+    def eventFilter(self, watched, event):
+        if watched is self.settings_panel and event.type() in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            # Галерея меняет число колонок, подсказки переносятся. Учитываем высоту всей вкладки.
+            height = watched.layout().totalHeightForWidth(watched.width())
+            if height > 0 and height != watched.minimumHeight():
+                watched.setMinimumHeight(height)
+        return super().eventFilter(watched, event)
+
+    def build_privacy(self, contents):
+        self.settings_privacy = button("Конфиденциальность и локальный API", lambda: None, "tab")
+        self.settings_privacy.setCheckable(True)
+        contents.addWidget(self.settings_privacy)
+        section = QWidget()
+        fields = QVBoxLayout(section)
+        fields.setContentsMargins(0, 4, 0, 4)
+        fields.setSpacing(8)
+        contents.addWidget(section)
+        section.hide()
+        self.settings_privacy.toggled.connect(section.setVisible)
+
+        def choices(title, options, current):
+            caption = label(title, "homeField")
+            combo = QComboBox()
+            caption.setBuddy(combo)
+            for value, text in options.items():
+                combo.addItem(text, value)
+            combo.setCurrentIndex(combo.findData(current))
+            fields.addWidget(caption)
+            fields.addWidget(combo)
+            return combo
+
+        self.security_mode = choices("Доступ к локальному API", API_MODES, self.local_access.mode)
+        if self.local_access.elevated:
+            self.security_mode.model().item(self.security_mode.findData("full")).setEnabled(False)
+        self.security_hint = label("", "homeSecondary", wrap=True)
+        fields.addWidget(self.security_hint)
+        self.security_mode.currentIndexChanged.connect(self.change_access)
+        self.privacy_retention = choices("Срок использования офлайн-копий", RETENTION, self.privacy.days)
+        self.privacy_hint = label("", "homeSecondary", wrap=True)
+        fields.addWidget(self.privacy_hint)
+        self.privacy_retention.currentIndexChanged.connect(self.change_retention)
+        self.privacy_retention.setAccessibleDescription(
+            "Режим общего ПК отключает сохранение профиля, графика ранга, целей и копий рун на диске.")
+        self.refresh_privacy()
+
+    def refresh_privacy(self):
+        detail = {
+            "off": "Приложение не принимает команды и запросы через локальный API.",
+            "read": "Другие программы этой учётной записи Windows могут читать профиль и историю матчей.",
+            "control": "Программы этой учётной записи Windows могут читать историю и менять настройки интерфейса.",
+            "full": "До закрытия программы разрешены также импорт в LoL, действия в драфте, переходы на сайты и обновление.",
+        }[self.local_access.mode]
+        if self.local_access.elevated:
+            detail += " Полный доступ недоступен. Запустите помощник без прав администратора."
+        elif self.local_access.mode == "control":
+            detail += " Для импорта, действий в драфте, переходов на сайты и обновления нужен полный доступ."
+        self.security_hint.setText(detail)
+        self.security_mode.setAccessibleDescription(detail)
+        self.privacy_hint.setText(
+            ("Офлайн-профиль доступен после выхода из LoL. Срок отсчитывается с последнего сохранения. "
+             "На общем ПК выберите режим без копии." if self.privacy.days else
+             "Профиль, график ранга, цели и копии рун доступны только в этом сеансе. "
+             "После отключения клиента профиль скрывается.") + " Старые файлы остаются на диске.")
+
+    def change_access(self):
+        mode = self.security_mode.currentData()
+        if mode not in API_MODES or mode == "full" and self.local_access.elevated:
+            with QSignalBlocker(self.security_mode):
+                self.security_mode.setCurrentIndex(self.security_mode.findData(self.local_access.mode))
+            return
+        previous = self.local_access.mode
+        self.local_access.mode = mode
+        if mode != "full":
+            self.settings.setValue(MODE_KEY, mode)
+            self.settings.sync()
+        self.refresh_privacy()
+        if mode == "off":
+            # Сразу отклоняем новые команды. Сначала успеваем отдать подтверждение отключения.
+            QTimer.singleShot(100, self, self.close_disabled_api)
+        elif previous == "off" and (self.auto_open_review or "--test-api" in sys.argv):
+            if not self.automation.start(legacy=self.auto_open_review):
+                self.security_hint.setText("Не удалось запустить локальный API. Закройте и снова откройте помощник.")
+
+    def close_disabled_api(self):
+        if self.local_access.mode == "off":
+            self.automation.close()
+
+    def change_retention(self):
+        self.privacy.change(self.settings, self.privacy_retention.currentData())
+        self.refresh_privacy()
+        self.paint_snapshot()
 
     def update_champion_index(self):
         catalog = getattr(self.companion, "catalog", {})
@@ -1081,28 +1199,79 @@ class Window(QWidget):
     def validated_site(self, address=None):
         site = (self.site.text() if address is None else address).strip().rstrip("/")
         message = "Введите адрес закрытого сайта без пути."
+        if (len(site) > 512 or not site.isprintable() or any(c.isspace() for c in site)
+                or any(ch in site for ch in "\\%?#")):
+            raise ValueError(message)
         try:
             url = urlsplit(site)
             port = url.port
         except ValueError:
             raise ValueError(message) from None
         local = url.scheme == "http" and url.hostname in ("localhost", "127.0.0.1", "::1")
-        if ((url.scheme != "https" and not local) or not url.hostname
+        parsed = QUrl(site, QUrl.ParsingMode.StrictMode)
+        if ((url.scheme != "https" and not local) or not url.hostname or not parsed.host()
                 or url.username is not None or url.path or url.query or url.fragment
-                or port == 0 or url.netloc.endswith(":") or not QUrl(site, QUrl.ParsingMode.StrictMode).isValid()):
+                or port == 0 or url.netloc.endswith(":") or not parsed.isValid()
+                or parsed.scheme() != url.scheme or parsed.port() != (port or -1)
+                or local and parsed.host() != url.hostname):
             raise ValueError(message)
-        return site
+        return bytes(parsed.toEncoded()).decode("ascii")
+
+    def saved_site(self):
+        try:
+            return self.validated_site(self.settings.value("site", "", type=str))
+        except ValueError:
+            return ""
+
+    def has_review_consent(self, site=None):
+        site = self.saved_site() if site is None else site
+        return bool(site and self.settings.value("privacy/reviewOrigin", "", type=str) == site)
+
+    def refresh_review_consent(self):
+        saved = self.saved_site()
+        try:
+            current = self.validated_site()
+        except ValueError:
+            current = ""
+        with QSignalBlocker(self.site_auto_review):
+            self.site_auto_review.setEnabled(bool(saved and current == saved))
+            self.site_auto_review.setChecked(self.has_review_consent(saved))
+        if saved:
+            # Разрешаем перенос даже очень длинного имени получателя.
+            address = "\u200b".join(saved[i:i+24] for i in range(0, len(saved), 24))
+            self.site_hint.setText(f"При открытии разбора сайт {address} получит номер матча. "
+                                   + ("Сначала сохраните новый адрес." if current != saved else
+                                      "При смене адреса автоматическое открытие выключится."))
+        else:
+            self.site_hint.setText("Сохраните адрес, чтобы разрешить передачу номера завершённого матча через браузер.")
+
+    def set_review_consent(self, enabled):
+        saved = self.saved_site()
+        if enabled:
+            try:
+                if saved and saved == self.validated_site():
+                    self.settings.setValue("privacy/reviewOrigin", saved)
+            except ValueError:
+                pass
+        else:
+            self.settings.remove("privacy/reviewOrigin")
+        self.settings.sync()
+        self.refresh_review_consent()
 
     def save(self):
         try:
             site = self.validated_site() if self.site.text().strip() else ""
+            if not site or site != self.saved_site():
+                self.settings.remove("privacy/reviewOrigin")
+                self.auto_review_retry = None
             self.settings.setValue("site", site)
-            self.set_notice("Настройки сохранены.")
-            self.open_pending_review()
+            self.settings.sync()
+            self.refresh_review_consent()
+            self.set_notice("Адрес сайта сохранён." if site else "Адрес сайта удалён.")
         except ValueError as error:
             self.set_notice(str(error))
 
-    def open_site(self, *, saved=False, path=None):
+    def open_site(self, *, saved=False, path=None, automatic=False):
         try:
             address = self.settings.value("site", "", type=str) if saved else None
             site = self.validated_site(address)
@@ -1111,9 +1280,14 @@ class Window(QWidget):
             if self.home_active:
                 self.scroll.ensureWidgetVisible(self.notice)
             return False
-        match_id = self.snapshot.get("matchId")
+        if automatic and not self.has_review_consent(site):
+            return False
+        match_id = self.snapshot.get("matchId") if saved else None
         destination = path or (f"/matches/{match_id}" if match_id else "/")
-        if not QDesktopServices.openUrl(QUrl(site + destination)):
+        if destination != "/" and not re.fullmatch(r"/matches/(?:EUW1_[0-9]{1,20}|latest)", destination):
+            self.set_notice("Некорректный номер матча. Откройте историю заново.")
+            return False
+        if not QDesktopServices.openUrl(QUrl(site + destination, QUrl.ParsingMode.StrictMode)):
             self.set_notice("Не удалось открыть браузер.")
             return False
         return True
@@ -1230,7 +1404,14 @@ class Window(QWidget):
 
     def open_build_source(self):
         if source := (self.shown_build or {}).get("sourceUrl"):
-            QDesktopServices.openUrl(QUrl(source))
+            if isinstance(source, str) and source.startswith("https://lol.fandom.com/wiki/") and len(source) <= 2048:
+                url = QUrl(source, QUrl.ParsingMode.StrictMode)
+                if (url.isValid() and url.authority() == "lol.fandom.com" and not url.hasQuery()
+                        and not url.hasFragment() and url.path().startswith("/wiki/") and "\\" not in url.path()
+                        and ".." not in url.path().split("/") and url.path().isprintable()):
+                    if QDesktopServices.openUrl(url):
+                        return
+            self.set_notice("Не удалось открыть проверенную ссылку на источник сборки.")
 
     def paint_special_builds(self, options, choice, can_choose):
         groups = {self.otp_choice: {}, self.extra_build_choice: {}}
@@ -1340,6 +1521,11 @@ class Window(QWidget):
         self.job = self.executor.submit(self.companion.snapshot, **options)
 
     def paint_snapshot(self):
+        connection = self.snapshot.get("connection") or {}
+        if connection.get("profileCached") and not self.profile_memory.allows_cached(self.snapshot.get("homeProfile")):
+            self.snapshot = dict(self.snapshot, homeProfile=None, latestMatch=None, analysisUnavailable=[],
+                                 connection=dict(connection, profileCached=False, profileAvailable=False,
+                                                 savedAt=None, history="unavailable"))
         self.update_preview_context()
         phase = self.snapshot.get("phase")
         drafting = phase in DRAFT_PHASES
@@ -1376,7 +1562,7 @@ class Window(QWidget):
             self.latest_match = self.snapshot.get("latestMatch")
             profile = self.snapshot.get("homeProfile") or {}
             account = (getattr(self.companion, "home_profile", None) or {}).get("_accountKey")
-            self.coach.populate(profile, account if isinstance(account, str) else None)
+            self.coach.populate(profile, account if profile and isinstance(account, str) else None)
             self.dashboard.populate(profile, connection_view(self.snapshot))
             self.dashboard.retry.setEnabled(not self.connection_retry_pending and not self.connection_retry_running
                                             and self.export_job is None
@@ -1507,14 +1693,14 @@ class Window(QWidget):
         if (not self.auto_open_review or not match_id or not self.snapshot.get("postGameReady")
                 or match_id == self.auto_review_opened):
             return
-        address = self.settings.value("site", "", type=str).strip()
-        if not address:
+        address = self.saved_site()
+        if not self.has_review_consent(address):
             return
         now = monotonic()
         key = match_id, address
         if self.auto_review_retry and self.auto_review_retry[0] == key and now < self.auto_review_retry[1]:
             return
-        if self.open_site(saved=True):
+        if self.open_site(saved=True, automatic=True):
             self.auto_review_opened = match_id
             self.auto_review_retry = None
         else:
@@ -1604,7 +1790,7 @@ def main():
     if "--smoke" in sys.argv:
         QTimer.singleShot(60000 if "--test-api" in sys.argv else 2000, window.close)
     else:
-        confirm_startup()
+        QTimer.singleShot(0, confirm_startup)
     return app.exec()
 
 

@@ -25,6 +25,7 @@ def numeric(value, *, integer=False):
 class UIRegistry:
     def __init__(self, window, manual):
         self.window, self.manual = window, manual
+        self.access = getattr(window, "local_access", None)
         self.ids = count(1)
 
     def roots(self):
@@ -181,6 +182,16 @@ class UIRegistry:
             result["unavailableReason"] = "Hidden page, dialog or overlay. Navigate there or explicitly use allowHidden."
         elif not widget.isEnabled():
             result["unavailableReason"] = "Disabled by the current application state. Read status and tooltip."
+        if self.access:
+            if reason := self.access.control_denial(key):
+                result.update(actions=["read"], enabled=False, unavailableReason=reason)
+            elif key in ("security_mode", "privacy_retention"):
+                for option in result["options"]:
+                    if not self.access.can_select(key, option["value"], result["value"]):
+                        option.update(enabled=False, unavailableReason="Расширить доступ можно только в самом окне.")
+            elif key == "site_auto_review" and not result["value"]:
+                result.update(actions=["read"], enabled=False,
+                              unavailableReason="Включить автоматический переход можно только в самом окне.")
         return result
 
     def catalog(self, request=None):
@@ -226,7 +237,8 @@ class UIRegistry:
     def windows(self):
         return [{"id": key, "title": w.windowTitle() or w.accessibleName(), "visible": w.isVisible(),
                  "minimized": w.isMinimized(), "active": w.isActiveWindow(),
-                 "actions": ["read", "restore", "activate", "minimize", "resize", "close"]
+                 "actions": [op for op in ("read", "restore", "activate", "minimize", "resize", "close")
+                             if not self.access or not self.access.denial("window", op)]
                  if key == "main" or isinstance(w, QDialog) else ["read"]}
                 for key, w in self.roots().items()]
 
@@ -240,6 +252,8 @@ class UIRegistry:
         title, widget, kind = controls[key]
         if method == "read":
             return self.entry(key, title, widget, kind)
+        if self.access and (reason := self.access.control_denial(key)):
+            raise UIError("permission_denied", reason)
         modal = QApplication.activeModalWidget()
         if modal is not None and widget.window() is not modal:
             raise UIError("modal_open", "Close or complete the application's modal dialog first.")
@@ -247,12 +261,17 @@ class UIRegistry:
             raise UIError("control_hidden", "Navigate to this control or explicitly use allowHidden for background operation.")
         if not widget.isEnabled():
             raise UIError("control_disabled", "This control is disabled in the current application state.")
+        if self.access and key == "site_auto_review":
+            if method == "click" and not widget.isChecked() or method == "set" and request.get("value") is True:
+                raise UIError("permission_denied", "Для согласия на переход используйте настройки самого приложения.")
         if method == "focus":
             widget.setFocus(Qt.FocusReason.OtherFocusReason)
         elif method == "click" and isinstance(widget, QAbstractButton):
             widget.click()
         elif method in ("set", "select"):
-            self.set_value(widget, kind, request)
+            if method == "select" and kind != "choice":
+                raise UIError("invalid_action", "Для select нужен список.")
+            self.set_value(widget, kind, request, key)
         elif method == "submit" and isinstance(widget, QLineEdit):
             if not widget.hasAcceptableInput():
                 raise UIError("invalid_value", "Complete a valid value before submitting this field.")
@@ -275,8 +294,7 @@ class UIRegistry:
                     scroll.ensureWidgetVisible(widget)
         return None
 
-    @staticmethod
-    def set_value(widget, kind, request):
+    def set_value(self, widget, kind, request, key):
         if "value" not in request and not (kind == "choice" and "index" in request):
             raise UIError("invalid_request", "Provide value (or index for a choice).")
         value = request.get("value")
@@ -289,6 +307,8 @@ class UIRegistry:
                     raise UIError("invalid_action", "Select another option in this exclusive button group.")
                 widget.click()
         elif kind == "choice":
+            if "index" in request and "value" in request:
+                raise UIError("invalid_value", "Укажите только value или index.")
             if "index" in request:
                 index = numeric(request["index"], integer=True)
             else:
@@ -299,13 +319,16 @@ class UIRegistry:
             flags = widget.model().flags(widget.model().index(index, widget.modelColumn()))
             if not flags & Qt.ItemFlag.ItemIsEnabled or not flags & Qt.ItemFlag.ItemIsSelectable:
                 raise UIError("control_disabled", "This option is disabled.")
+            if self.access and not self.access.can_select(key, widget.itemData(index), widget.currentData()):
+                raise UIError("permission_denied", "Расширить доступ можно только в самом окне.")
             widget.setCurrentIndex(index)
             if isValid(widget) and widget.currentIndex() == index:
                 widget.activated.emit(index)
         elif kind == "text":
             if widget.isReadOnly():
                 raise UIError("control_disabled", "This field is read-only.")
-            if not isinstance(value, str) or len(value) > widget.maxLength():
+            if (not isinstance(value, str) or "\0" in value
+                    or len(value.encode("utf-16-le", "surrogatepass")) > widget.maxLength() * 2):
                 raise UIError("invalid_value", "Send text within maxLength.")
             validator = widget.validator()
             if validator is not None and validator.validate(value, len(value))[0] == QValidator.State.Invalid:

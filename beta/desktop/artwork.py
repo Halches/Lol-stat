@@ -1,17 +1,17 @@
 """Data Dragon images and the desktop draft header."""
 
-import json
 import sys
 from collections import OrderedDict
 from math import ceil
 from pathlib import Path
 from time import monotonic
 
-from PySide6.QtCore import QRectF, Qt, QTimer, QUrl, Signal
-from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtCore import QBuffer, QIODevice, QRectF, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QColor, QImageReader, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 from PySide6.QtWidgets import QWidget
 from palette import BG, LINE_STRONG, RAISED
+from response_limits import CATALOG_BYTES, IMAGE_BYTES, parse_json, read_limited
 
 
 IMAGE_RETRY_SECONDS = 15
@@ -27,8 +27,32 @@ def loadout_catalog():
         path = Path(sys._MEIPASS) / "loadout.json"
     else:
         path = Path(__file__).resolve().parents[1] / "web/loadout.json"
-    with path.open(encoding="utf-8") as file:
-        return json.load(file)
+    with path.open("rb") as file:
+        return parse_json(read_limited(file, CATALOG_BYTES))
+
+
+def decode_image(data):
+    """Проверяем формат и габариты до распаковки PNG/JPEG в память."""
+    if not data or len(data) > IMAGE_BYTES:
+        return QPixmap()
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        fmt = b"png"
+    elif data.startswith(b"\xff\xd8"):
+        fmt = b"jpeg"
+    else:
+        return QPixmap()
+    buffer = QBuffer()
+    buffer.setData(data)
+    buffer.open(QIODevice.OpenModeFlag.ReadOnly)
+    reader = QImageReader(buffer, fmt)
+    reader.setAutoDetectImageFormat(False)
+    size = reader.size()
+    if (not size.isValid() or size.isEmpty() or max(size.width(), size.height()) > 4096
+            or size.width() * size.height() > 8_000_000):
+        return QPixmap()
+    if max(size.width(), size.height()) > 720:
+        reader.setScaledSize(size.scaled(720, 720, Qt.AspectRatioMode.KeepAspectRatio))
+    return QPixmap.fromImage(reader.read())
 
 
 class Artwork(QNetworkAccessManager):
@@ -36,6 +60,7 @@ class Artwork(QNetworkAccessManager):
 
     def __init__(self, parent):
         super().__init__(parent)
+        self.offline = "--smoke" in sys.argv
         self.images = OrderedDict()
         self.pending = {}
         self.failed_until = {}
@@ -48,16 +73,21 @@ class Artwork(QNetworkAccessManager):
         self.retry.timeout.connect(self.retry_failed)
 
     def image(self, url):
-        if not url:
+        if self.offline or not isinstance(url, str) or not url.startswith("https://ddragon.leagueoflegends.com/cdn/"):
             return QPixmap()
         if url in self.images:
             self.images.move_to_end(url)
             return self.images[url]
-        if url not in self.pending and self.failed_until.get(url, 0) <= monotonic():
+        if len(self.pending) < 32 and url not in self.pending and self.failed_until.get(url, 0) <= monotonic():
             self.failed_until.pop(url, None)
             request = QNetworkRequest(QUrl(url))
             request.setTransferTimeout(6000)
-            self.pending[url] = self.get(request)
+            request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
+                                 QNetworkRequest.RedirectPolicy.ManualRedirectPolicy)
+            reply = self.get(request)
+            self.pending[url] = reply
+            reply.setReadBufferSize(IMAGE_BYTES + 1)
+            reply.readyRead.connect(lambda: reply.abort() if reply.bytesAvailable() > IMAGE_BYTES else None)
         return QPixmap()
 
     def set_icon(self, widget, title, url):
@@ -78,10 +108,9 @@ class Artwork(QNetworkAccessManager):
         key = reply.request().url().toString()
         self.pending.pop(key, None)
         image = QPixmap()
-        if reply.error() == QNetworkReply.NetworkError.NoError:
-            image.loadFromData(bytes(reply.readAll()))
-            if image.width() > 720:
-                image = image.scaledToWidth(720, Qt.TransformationMode.SmoothTransformation)
+        if (reply.error() == QNetworkReply.NetworkError.NoError
+                and reply.attribute(QNetworkRequest.Attribute.HttpStatusCodeAttribute) == 200):
+            image = decode_image(bytes(reply.read(IMAGE_BYTES + 1)))
         reply.deleteLater()
         if image.isNull():
             self.failed_until[key] = monotonic() + IMAGE_RETRY_SECONDS

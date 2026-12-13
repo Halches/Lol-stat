@@ -2,6 +2,7 @@
 # Запуск: python tools/make_data.py (из любого каталога).
 import json, os, time
 import history_archive
+from site_data import public_arena
 HERE = os.path.dirname(os.path.abspath(__file__))
 T = HERE
 def load(p): return json.load(open(os.path.join(T, p), encoding='utf-8'))
@@ -57,9 +58,9 @@ out = {
     'champs': {k: {'tags': v.get('tags', []), 'atk': v['info']['attack'], 'mag': v['info']['magic'], 'def': v['info']['defense']}
                for k, v in champs.items()},
     'pools': POOLS, 'players': players,
-    'arena': {w: [g for g in arena if g['who'] == w][:200] for w in players},   # игры Арены: место, чемпион, напарник
+    'arena': {w: [public_arena(g) for g in arena if g['who'] == w][:200] for w in players},
 }
 history_archive.attach(out,history_archive.build(games))
 p = os.path.join(HERE, '..', 'beta', 'data.json')
 json.dump(out, open(p, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
-print('data.json', os.path.getsize(p) // 1024, 'KB', {w: len(v['g']) for w, v in players.items()})
+print('data.json', os.path.getsize(p) // 1024, 'КБ, игр:', sum(len(v['g']) for v in players.values()))

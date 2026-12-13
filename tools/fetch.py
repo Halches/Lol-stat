@@ -5,10 +5,10 @@ import sys
 import tempfile
 import time
 import urllib.error
-import urllib.request
 from pathlib import Path
 
-from players import NAMES, puuids
+from players import puuids
+from site_http import match_id, retry_after, riot_json
 
 MATCH_API = 'https://europe.api.riotgames.com/lol/match/v5/matches/'
 QUEUES = {400, 420, 430, 440, 480, 490}
@@ -39,9 +39,7 @@ def save(path, value):
 def get(url, key):
     for attempt in range(6):
         try:
-            request = urllib.request.Request(url, headers={'X-Riot-Token': key, 'User-Agent': 'curl/8'})
-            with urllib.request.urlopen(request, timeout=30) as response:
-                payload = json.load(response)
+            payload = riot_json(url, key)
             time.sleep(1.25)
             return payload
         except urllib.error.HTTPError as error:
@@ -49,13 +47,13 @@ def get(url, key):
                 return None
             if error.code != 429 or attempt == 5:
                 raise
-            time.sleep(int(error.headers.get('Retry-After') or 10) + 1)
+            time.sleep(retry_after(error))
 
 
 def listed_ids(accounts, key, start_time, incremental, known):
     ids = set()
     count = 20 if incremental else 100
-    for who, puuid in accounts.items():
+    for puuid in accounts.values():
         player_ids = set()
         for queue_type in ('ranked', 'normal'):
             start = 0
@@ -63,18 +61,19 @@ def listed_ids(accounts, key, start_time, incremental, known):
                 url = (f'{MATCH_API}by-puuid/{puuid}/ids?type={queue_type}'
                        f'&startTime={start_time}&start={start}&count={count}')
                 page = get(url, key)
-                if not isinstance(page, list):
-                    raise ValueError(f'Riot не вернул список матчей для {NAMES[who]}')
-                player_ids.update(page)
+                if not isinstance(page, list) or len(page) > count:
+                    raise ValueError('Некорректный список матчей')
+                player_ids.update(match_id(mid) for mid in page)
                 if len(page) < count or (incremental and known.intersection(page)):
                     break
                 start += count
-        print(NAMES[who], len(player_ids), file=sys.stderr)
+        print('Найдено матчей:', len(player_ids), file=sys.stderr)
         ids.update(player_ids)
     return ids
 
 
 def match_payload(mid, key, timeline=False):
+    match_id(mid)
     path = DATA / (mid + ('_tl.json' if timeline else '.json'))
     def valid(value):
         if not isinstance(value, dict) or (value.get('metadata') or {}).get('matchId') != mid:
@@ -119,11 +118,14 @@ def run(acknowledge=False):
 
     key = os.environ.get('RIOT_API_KEY', '').strip().strip('"')
     incremental = os.environ.get('INCREMENTAL') == '1'
-    ids = listed_ids(puuids(key), key, int(os.environ.get('SEASON_START', '1767830400')),
+    accounts = puuids(key)
+    ids = listed_ids(accounts, key, int(os.environ.get('SEASON_START', '1767830400')),
                      incremental, seen | pending)
     pending.update(ids - seen if incremental else ids)
     save(PENDING, sorted(pending))
     DATA.mkdir(exist_ok=True)
+    # Временная карта только для анализатора. Не входит в передаваемые файлы.
+    save(DATA / 'profiles.json', {pid: who for who, pid in accounts.items()})
     ready = 0
     for mid in sorted(pending):
         match = match_payload(mid, key)

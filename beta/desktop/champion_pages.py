@@ -13,6 +13,7 @@ from widgets import button, icon_label, label
 from worker import DDRAGON
 
 PAGE_SIZE = 10
+TIER_LIMIT = 5_000_000
 ROLES = {"top": "Топ", "jungle": "Лес", "middle": "Мид", "bottom": "Стрелок", "support": "Поддержка"}
 
 
@@ -320,21 +321,36 @@ class TierList(QWidget):
         request = QNetworkRequest(QUrl(SOURCES[mode][1]))
         request.setHeader(QNetworkRequest.KnownHeaders.UserAgentHeader, "LoLHelper/3.0")
         request.setTransferTimeout(15000)
+        request.setAttribute(QNetworkRequest.Attribute.RedirectPolicyAttribute,
+                             QNetworkRequest.RedirectPolicy.UserVerifiedRedirectPolicy)
+        request.setMaximumRedirectsAllowed(3)
         reply = self.network.get(request)
         self.pending[mode] = reply
-        reply.readyRead.connect(lambda: reply.abort() if reply.bytesAvailable() > 5_000_000 else None)
+        host = request.url().host().removeprefix("www.")
+
+        def check_redirect(target):
+            url = reply.url().resolved(target)
+            if (url.isValid() and url.scheme() == "https" and url.port(443) == 443
+                    and not url.userInfo() and url.host().removeprefix("www.") == host):
+                reply.redirectAllowed.emit()
+            else:
+                reply.abort()
+
+        reply.redirected.connect(check_redirect)
+        reply.setReadBufferSize(TIER_LIMIT + 1)
+        reply.readyRead.connect(lambda: reply.abort() if reply.bytesAvailable() > TIER_LIMIT else None)
         reply.finished.connect(lambda: self.finish(mode))
         self.refresh(True)
 
     def finish(self, mode):
         reply = self.pending.pop(mode)
         try:
-            if reply.error() != reply.NetworkError.NoError or reply.bytesAvailable() > 5_000_000:
+            if reply.error() != reply.NetworkError.NoError or reply.bytesAvailable() > TIER_LIMIT:
                 raise ValueError("Нет ответа")
-            data = bytes(reply.readAll()).decode("utf-8")
+            data = bytes(reply.read(TIER_LIMIT + 1)).decode("utf-8")
             self.cache[mode] = parse_tiers(data, mode, self.owner.companion.catalog)
             self.errors.discard(mode)
-        except (IndexError, KeyError, ValueError, TypeError, AttributeError, OverflowError):
+        except (IndexError, KeyError, ValueError, TypeError, AttributeError, OverflowError, RecursionError):
             self.errors.add(mode)
         finally:
             reply.deleteLater()

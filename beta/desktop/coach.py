@@ -1,6 +1,7 @@
 """Личный разбор матчей без внешнего сайта."""
 from datetime import datetime
 import json
+import re
 import time
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker
@@ -82,6 +83,7 @@ class CoachPage(QWidget):
         self.rows = []
         self.model = {}
         self.account = None
+        self.session_goals = {}
         self.controls = {}
         self.setMaximumWidth(1120)
         box = QVBoxLayout(self)
@@ -291,23 +293,46 @@ class CoachPage(QWidget):
     def goal_key(self):
         return "coach/goal/" + str(self.account)
 
+    def goal_data(self):
+        if not self.account:
+            return "{}"
+        if not self.window.privacy.days:
+            return self.session_goals.get(self.goal_key(), "{}")
+        return self.window.settings.value(self.goal_key(), "{}", type=str)
+
+    def save_goal(self, goal):
+        if not self.window.privacy.days:
+            self.session_goals[self.goal_key()] = json.dumps(goal)
+        else:
+            self.window.settings.setValue(self.goal_key(), json.dumps(goal))
+
     def start_goal(self):
         row = self.rows[self.matches.currentIndex()]
-        self.window.settings.setValue(self.goal_key(), json.dumps(dict(goal=self.goal.currentData(), group=group(row),
-                                                                       since=int(time.time()*1000), games={})))
+        self.save_goal(dict(goal=self.goal.currentData(), group=group(row), since=int(time.time()*1000), games={}))
         self.refresh_goal(row)
 
     def stop_goal(self):
-        self.window.settings.remove(self.goal_key())
+        if self.window.privacy.days:
+            self.window.settings.remove(self.goal_key())
+        else:
+            self.session_goals.pop(self.goal_key(), None)
         self.choose()
 
     def refresh_goal(self, row):
         try:
-            goal = json.loads(self.window.settings.value(self.goal_key(), "{}", type=str))
-            if not (isinstance(goal, dict) and goal.get("goal") in GOALS and len(goal.get("group", [])) == 2
-                    and isinstance(goal.get("games"), dict) and type(goal.get("since")) is int):
+            raw = self.goal_data()
+            goal = json.loads(raw) if len(raw) <= 2048 else {}
+            if not (isinstance(goal, dict) and set(goal) == {"goal", "group", "games", "since"}
+                    and goal["goal"] in GOALS and isinstance(goal["group"], list) and len(goal["group"]) == 2
+                    and goal["group"][0] in (420, 440) and goal["group"][1] in ROLES
+                    and type(goal["since"]) is int and 0 < goal["since"] < 4_102_444_800_000
+                    and (not self.window.privacy.days or self.window.privacy.allows(goal["since"] / 1000))
+                    and isinstance(goal["games"], dict) and len(goal["games"]) <= 5
+                    and all(re.fullmatch(r"EUW1_[0-9]{1,20}", mid) and isinstance(item, list)
+                            and len(item) == 2 and type(item[0]) is int and type(item[1]) is bool
+                            for mid, item in goal["games"].items())):
                 goal = {}
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, RecursionError):
             goal = {}
         if goal and self.account:
             for r in reversed(self.rows):
@@ -317,9 +342,8 @@ class CoachPage(QWidget):
                 if result is not None:
                     goal["games"][r["id"]] = [r["playedAt"], result]
             goal["games"] = dict(sorted(goal["games"].items(), key=lambda p:p[1][0])[:5])
-            updated = json.dumps(goal)
-            if updated != self.window.settings.value(self.goal_key(), "", type=str):
-                self.window.settings.setValue(self.goal_key(), updated)
+            if json.dumps(goal) != raw:
+                self.save_goal(goal)
         self.model["goal"] = goal
         self.stop.setEnabled(bool(goal))
         self.start.setEnabled(bool(self.account and row and group(row)[1] and (not goal or len(goal["games"]) == 5)))

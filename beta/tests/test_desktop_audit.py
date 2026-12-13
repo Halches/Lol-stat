@@ -40,12 +40,15 @@ class DesktopAuditTests(unittest.TestCase):
         catalog = {"patch": "16.23.1", "ids": {"112": "Viktor", "103": "Ahri"},
                    "names": {"Viktor": "Виктор", "Ahri": "Ари"}, "items": {}}
         with (patch.object(qt, "Companion", return_value=Mock(catalog=catalog, voice_context={})),
+              patch("desktop.local_access.elevated", return_value=False),
               patch.object(qt, "QSettings", return_value=settings),
               patch.object(qt.Artwork, "image", return_value=QPixmap()),
               patch.object(qt.AutomationServer, "start", return_value=False),
               patch.object(overlays, "foreground_game", return_value=None),
               patch.object(sys, "argv", ["test", "--smoke"])):
             window = qt.Window()
+        # Старые сценарии охватывают и чувствительные команды в явно разрешённом сеансе.
+        window.security_mode.setCurrentIndex(window.security_mode.findData("full"))
         window.companion.recommendation_state.return_value = {'state': 'idle', 'active': False,
                                                               'source': 'Riot', 'availableParts': [], 'gamePatch': None}
         window.timer.stop()
@@ -280,7 +283,7 @@ class DesktopAuditTests(unittest.TestCase):
     def test_failed_image_is_retried_after_backoff_and_success_is_cached(self):
         art = artwork.Artwork(None)
         self.addCleanup(art.deleteLater)
-        url = "https://example.com/icon.png"
+        url = "https://ddragon.leagueoflegends.com/cdn/test/icon.png"
         failure = Mock()
         failure.request.return_value = QNetworkRequest(QUrl(url))
         failure.error.return_value = QNetworkReply.NetworkError.TimeoutError
@@ -292,7 +295,8 @@ class DesktopAuditTests(unittest.TestCase):
         success = Mock()
         success.request.return_value = QNetworkRequest(QUrl(url))
         success.error.return_value = QNetworkReply.NetworkError.NoError
-        success.readAll.return_value = buffer.data()
+        success.attribute.return_value = 200
+        success.read.return_value = buffer.data()
         with patch.object(artwork, "monotonic", return_value=100) as now, patch.object(art, "get") as get:
             art.image(url)
             art.store(failure)

@@ -4,11 +4,10 @@ on:
   pull_request:
     paths:
       - 'beta/**'
-      - 'tools/make_data.py'
-      - 'tools/history_archive.py'
-      - 'tools/update_loop.sh'
-      - '.github/workflows/desktop-pr.yml'
-      - '.github/workflows/app.yml'
+      - 'tools/**'
+      - 'index.html'
+      - 'data/**'
+      - '.github/workflows/**'
   workflow_dispatch:
 
 permissions:
@@ -17,47 +16,76 @@ permissions:
 jobs:
   site:
     name: Статический разбор завершённых игр
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.12'
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
       - name: Проверить шаблон, выборку и автономную сборку
         run: |
           node --version
           python -m unittest discover -s tools/tests -v
 
   desktop:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 30
     env:
       PYTHONUTF8: '1'
       PYTHONPATH: '${{ github.workspace }}/beta'
       QT_QPA_PLATFORM: offscreen
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          python-version: '3.12'
-      - name: Зависимости
-        shell: pwsh
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.14.11'
+          architecture: x64
+      - name: Зафиксированные зависимости Windows
         run: |
-          python -m pip install PySide6-Essentials==6.12.0 Pillow==13.0.0 opencv-python-headless==4.11.0.86 numpy==2.2.6 pyinstaller==6.22.3
+          python -I -m pip install --disable-pip-version-check --no-cache-dir --require-hashes --only-binary=:all: -r beta/windows.lock
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-      - name: Каталог, тесты и EXE
-        shell: pwsh
+          python -I -m pip check
+      - name: Проверить версию, голоса и каталог
         run: |
+          $tree = git rev-parse 'HEAD^{tree}'
+          if ($LASTEXITCODE -ne 0 -or $tree -notmatch '^[a-f0-9]{40}$') { throw 'Нет дерева PR' }
+          "TREE=$tree" | Out-File $env:GITHUB_ENV -Append
           New-Item -ItemType Directory -Path beta/.state -Force | Out-Null
+          python -c "from desktop.app_version import VERSION; from desktop.update_service import version_number; from desktop.voice_audio import VoicePack; assert version_number(VERSION) and len(VoicePack().voices)==5; print(VERSION)"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python beta/desktop/worker.py --catalog beta/.state/catalog.json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          python -m unittest discover -s beta/tests -v
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Push-Location beta
+      - name: Автономные тесты
+        run: |
+          # У каждого набора Qt свой процесс, временные окна и очереди не накапливаются.
+          $suites = Get-ChildItem beta/tests -Filter 'test*.py' -File
+          if (-not $suites) { throw 'Нет тестов' }
+          foreach ($suite in $suites) {
+            python -m unittest discover -s beta/tests -p $suite.Name -v
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Сборка и проверка EXE
+        working-directory: beta
+        run: |
           python -m PyInstaller --noconfirm --workpath .state/qt-build --distpath out desktop/qt.spec
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $p = Start-Process out/LoLHelperBeta-Qt.exe -ArgumentList '--smoke' -WindowStyle Hidden -PassThru
-          if (-not $p.WaitForExit(120000)) { throw 'Smoke check timeout' }
-          if ($p.ExitCode -ne 0) { throw 'Smoke check failed' }
-          Pop-Location
+          Copy-Item out/LoLHelperBeta-Qt.exe out/LoLHelper.exe
+          python -I ci/verify_bundle.py out/LoLHelper.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $p = Start-Process out/LoLHelper.exe -ArgumentList '--smoke' -WindowStyle Hidden -PassThru
+          if (-not $p.WaitForExit(120000) -or $p.ExitCode -ne 0) { throw 'Сбой запуска EXE' }
+          $hash = (Get-FileHash out/LoLHelper.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  LoLHelper.exe" | Set-Content out/SHA256SUMS.txt -Encoding ascii
+          Write-Output "SHA-256 $hash"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: LoLHelper-${{ env.TREE }}-${{ github.run_attempt }}
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            beta/out/LoLHelper.exe
+            beta/out/SHA256SUMS.txt

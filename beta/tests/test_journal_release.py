@@ -298,6 +298,8 @@ class JournalReleaseTests(unittest.TestCase):
         self.assertEqual(calendar.selected_day, 25)
         QTest.keyClick(calendar, Qt.Key.Key_Up)
         self.assertEqual(calendar.selected_day, 18)
+        from time import time
+        window.snapshot["homeProfile"]["savedAt"] = int(time())
         window.snapshot.update(phase='offline', connection=dict(state='offline', history='cached', profileCached=True))
         window.paint_snapshot()
         window.scroll.verticalScrollBar().setValue(0)

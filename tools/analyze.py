@@ -1,5 +1,7 @@
 import json,glob,os
 from fetch import has_result
+from players import NAMES
+from site_data import public_game
 def _seg(px,py,ax,ay,bx,by):
   dx,dy=bx-ax,by-ay;t=max(0,min(1,((px-ax)*dx+(py-ay)*dy)/(dx*dx+dy*dy)))
   return ((px-ax-t*dx)**2+(py-ay-t*dy)**2)**.5
@@ -9,10 +11,10 @@ def lane_of(x,y):
   k=min(d,key=d.get)
   return k if d[k]<1600 else 'jg'
 D='data'
-P={'rGwU8TiuBiNSHqzSURckHNSy4h3eqNCkE7jmS30dYYFe8Qnx6IXOEttr8cz4SHa35xwCrweFXfcFeA':'halch',
-   '8p5ZvbhGJkcwxL_F0wKmjeb0keVOtltH7esKs1_gV8AZxaHIeC-S0eV7B78iINgvIVzNsJMR2i57DQ':'drv'}
-RID={'halch#9200':'halch','drvoldemar#euw':'drv'}
-who_of=lambda p:RID.get(f"{p.get('riotIdGameName','')}#{p.get('riotIdTagline','')}".lower()) or P.get(p['puuid'])
+profiles=f'{D}/profiles.json'
+P=json.load(open(profiles)) if os.path.isfile(profiles) else {}
+RID={name.lower():who for who,name in NAMES.items()}
+who_of=lambda p:P.get(p.get('puuid')) if P else RID.get(f"{p.get('riotIdGameName','')}#{p.get('riotIdTagline','')}".lower())
 Q={420:'Соло/дуо',440:'Флекс',400:'Обычная (драфт)',430:'Обычная (вслепую)',490:'Быстрая игра',480:'Быстрая игра'}
 champ=json.load(open('dd/champion.json'))['data']
 ITEMS=json.load(open('dd/item.json'))['data']
@@ -117,7 +119,7 @@ for f in sorted(glob.glob(f'{D}/EUW1_*[0-9].json')):
       solo=ch.get('soloKills',solo),plates=ch.get('turretPlatesTaken',0),turret=p['damageDealtToTurrets'],
       dead=p['totalTimeSpentDead'],lvl=p['champLevel'],
       lm10=ch.get('laneMinionsFirst10Minutes'),maxcs=ch.get('maxCsAdvantageOnLaneOpponent'),
-      opp=dict(c=opp['championName'],n=opp['riotIdGameName'],k=opp['kills'],d=opp['deaths'],a=opp['assists'],
+      opp=dict(c=opp['championName'],k=opp['kills'],d=opp['deaths'],a=opp['assists'],
                cs=opp['totalMinionsKilled']+opp['neutralMinionsKilled'],dmg=opp['totalDamageDealtToChampions']) if opp else None,
       diffs=diffs,deaths=[round(t,1) for t in mydeaths],early_d=early_d,lane_d=lane_d,ganked=ganked,
       items=[p[f'item{j}'] for j in range(7)],sums=[p['summoner1Id'],p['summoner2Id']],
@@ -158,7 +160,7 @@ for f in sorted(glob.glob(f'{D}/EUW1_*[0-9].json')):
       team=(e.get('killerTeamId') or (300-e['teamId'] if e.get('teamId') else None))) for e in obj]))
 if os.path.exists('games.json'):
   new_ids={g['id'] for g in games}
-  games+=[g for g in json.load(open('games.json')) if g['id'] not in new_ids]
+  games+=[g for g in json.load(open('games.json',encoding='utf-8')) if g['id'] not in new_ids]
 games.sort(key=lambda g:-g['start'])
 cnt={'halch':0,'drv':0}
 for g in games:
@@ -171,5 +173,5 @@ for g in games:
     for p in g['parts']:
       for k in ('sg','sx','sc','buys'): p.pop(k,None)
     g.pop('ppos',None); g.pop('kall',None)
-json.dump(games,open('games.json','w'),ensure_ascii=False,separators=(',',':'))
+json.dump([public_game(game) for game in games],open('games.json','w',encoding='utf-8'),ensure_ascii=False,separators=(',',':'))
 print(len(games), os.path.getsize('games.json'))

@@ -2,6 +2,7 @@
 from time import monotonic
 
 from tab_detect import detect, find_frames
+from desktop.game_capture import capture_client
 from desktop.task_queue import QueueExecutor
 
 FRAME_TOLERANCE = 8
@@ -12,15 +13,14 @@ def same_geometry(first, second):
     return len(first) == len(second) and max(abs(a-b) for a,b in zip(first,second)) <= FRAME_TOLERANCE
 
 
-def capture_frame(rect, portraits=None, players=None):
+def capture_frame(rect, portraits=None, players=None, valid=None):
     import numpy as np
     from cv2 import error, setNumThreads
-    from PIL import ImageGrab
-
-    x, y, width, height = rect
     setNumThreads(1)
-    with ImageGrab.grab(bbox=(x, y, x + width, y + height), all_screens=True,
-                        include_layered_windows=False) as screenshot:
+    screenshot = capture_client(rect, tab=True, valid=valid)
+    if screenshot is None:
+        return None
+    with screenshot:
         try:
             frames = find_frames(np.array(screenshot.convert("RGB")), include_header=True)
         except error:
@@ -120,8 +120,11 @@ class TabFrameFinder:
         if rect and self.job is None and monotonic() >= self.next_capture:
             self.started_at = monotonic()
             self.next_capture = monotonic() + (.12 if self.frame is None or self.candidate else .65)
-            self.job = self.revision, self.executor.submit(capture_frame, rect, portraits, players)
+            revision = self.revision
+            self.job = revision, self.executor.submit(capture_frame, rect, portraits, players,
+                                                       lambda: revision == self.revision)
         return self.frame
 
     def close(self):
+        self.revision += 1
         self.executor.shutdown(wait=False, cancel_futures=True)

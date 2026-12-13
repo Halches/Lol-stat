@@ -1,15 +1,14 @@
 """Profile statistics from the client and locally observed ranked progression."""
 
 import hashlib
-import json
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 
 from core import ladder
 from match_history import activity_days, history_match
 from desktop.coach_data import position
+from desktop.profile_memory import read_copy, write_copy
 
 
 QUEUES = {"solo": 420, "flex": 440}
@@ -68,17 +67,20 @@ def read_history(client, puuid, cutoff, history_limit):
     return ordered, available, settled, oldest, history_has_more, interrupted
 
 
-def read_points(path):
+MAX_POINTS = 256_000
+
+
+def read_points(path, privacy=None):
     try:
-        rows = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        rows = read_copy(path, MAX_POINTS, privacy)
+    except (OSError, ValueError, RecursionError):
         return []
     if not isinstance(rows, list):
         return []
     return [(stamp, lp) for row in rows
             if isinstance(row, list) and len(row) == 2
             for stamp, lp in (row,)
-            if type(stamp) is int and type(lp) is int and stamp > 0 and lp >= 0]
+            if type(stamp) is int and type(lp) is int and 0 < stamp < 4_102_444_800_000 and 0 <= lp < 10**6]
 
 
 class RankHistory:
@@ -87,42 +89,40 @@ class RankHistory:
         roaming = Path(os.environ.get("APPDATA") or Path.home())
         self.directory = Path(directory) if directory is not None else local / "LoLHelper" / "rank-history"
         self.legacy = Path(legacy) if legacy is not None else roaming / "LoLHelper"
+        self.privacy = None
+        self.session = {}
 
     def record(self, puuid, ranks, now, start):
         key = hashlib.sha256(puuid.encode()).hexdigest()[:16]
         stamp = int(now.timestamp() * 1000)
         first = int(start.timestamp() * 1000)
         trends = {}
+        private = self.privacy and not self.privacy.days
         for queue in QUEUES:
             path = self.directory / f"{key}-{queue}.json"
-            recorded = sorted(set(read_points(path)))
+            recorded = (list(self.session.get(path, ())) if private
+                        else sorted(set(read_points(path, self.privacy))))
             rank = ranks.get(queue) or {}
             lp = ladder(rank) if rank.get("state") == "ranked" else None
             if lp is not None and (not recorded or recorded[-1][1] != lp
                                    or stamp - recorded[-1][0] >= 86_400_000):
                 recorded = [point for point in recorded if point[0] < stamp]
                 recorded.append((stamp, lp))
-                self.save(path, recorded[-800:])
-            legacy = read_points(self.legacy / f"lp-{key}.json") if queue == "solo" else []
+                if private:
+                    self.session[path] = recorded[-800:]
+                else:
+                    self.save(path, recorded[-800:])
+            legacy = read_points(self.legacy / f"lp-{key}.json", self.privacy) if queue == "solo" and not private else []
             combined = dict(legacy)
             combined.update(recorded)
             trends[queue] = sorted((point, score) for point, score in combined.items() if first <= point <= stamp)
         return trends
 
     def save(self, path, points):
-        pending = None
         try:
-            self.directory.mkdir(parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=self.directory, suffix=".tmp", delete=False, mode="w", encoding="utf-8") as file:
-                pending = Path(file.name)
-                json.dump(points, file, separators=(",", ":"))
-            pending.replace(path)
-        except OSError:
-            if pending is not None:
-                try:
-                    pending.unlink(missing_ok=True)
-                except OSError:
-                    pass
+            write_copy(path, points, MAX_POINTS, self.privacy)
+        except (OSError, ValueError):
+            pass
 
 
 def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZE):

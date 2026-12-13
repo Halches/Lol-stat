@@ -1,11 +1,11 @@
 """Снимок страницы помощника. Сверка только в текущем драфте этого аккаунта."""
 from hashlib import sha256
-import json
 import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
-
+from desktop.profile_memory import read_copy, write_copy
 from rune_catalog import valid_page
+
+MAX_RUNES = 16_384
 
 
 def page_data(page):
@@ -14,7 +14,8 @@ def page_data(page):
     ids = page.get("selectedPerkIds")
     name = page.get("name")
     primary, secondary = page.get("primaryStyleId"), page.get("subStyleId")
-    if (not isinstance(name, str) or not name.startswith("LoL Helper: ") or not isinstance(ids, list)
+    if (not isinstance(name, str) or len(name) > 80 or not name.isprintable()
+            or not name.startswith("LoL Helper: ") or not isinstance(ids, list)
             or len(ids) != 9 or not valid_page(primary, secondary, ids[:6], ids[6:])):
         return None
     return dict(name=name, primary=primary, secondary=secondary, ids=list(ids))
@@ -28,7 +29,8 @@ def account_id(client):
 
 
 class RuneGuard:
-    def __init__(self, directory=None):
+    def __init__(self, directory=None, *, privacy=None):
+        self.privacy = privacy
         self.root = directory or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "LoLHelper" / "runes"
         self.saved = self.path = None
 
@@ -41,7 +43,7 @@ class RuneGuard:
         if self.path != path or not self.saved or self.saved["key"] != list(key):
             self.saved, self.path = None, path
             try:
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = read_copy(path, MAX_RUNES, self.privacy)
                 if isinstance(data, dict) and data.get("key") == list(key):
                     clean = {"key": list(key)}
                     for field in ("before", "selected"):
@@ -50,19 +52,12 @@ class RuneGuard:
                             clean[field] = page_data(dict(name=raw.get("name"), primaryStyleId=raw.get("primary"),
                                                          subStyleId=raw.get("secondary"), selectedPerkIds=raw.get("ids")))
                     self.saved = clean
-            except (OSError, ValueError, TypeError):
+            except (OSError, ValueError, TypeError, RecursionError):
                 pass
         return self.saved
 
     def save(self, data):
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(dir=self.path.parent, mode="w", encoding="utf-8", delete=False) as f:
-            temp = Path(f.name)
-            json.dump(data, f, ensure_ascii=False)
-        try:
-            temp.replace(self.path)
-        finally:
-            temp.unlink(missing_ok=True)
+        write_copy(self.path, data, MAX_RUNES, self.privacy)
         self.saved = data
 
     def capture(self, client, key):

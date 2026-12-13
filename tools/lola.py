@@ -1,11 +1,12 @@
 # Средние Изумруд+ с lolalytics по чемпионам и ролям, на которых мы сыграли 3+ игры.
-import json,os,re,time,urllib.request,collections
+import json,os,re,time,collections
+from site_http import public_bytes
 LANE={'TOP':'top','JUNGLE':'jungle','MIDDLE':'middle','BOTTOM':'bottom','UTILITY':'support'}
 FIX={'MonkeyKing':'wukong'}
 num=lambda s:float(s.replace(',',''))
 def get(c,lane):
   u=f'https://lolalytics.com/lol/{FIX.get(c,c.lower())}/build/?lane={lane}&tier=emerald_plus'
-  h=urllib.request.urlopen(urllib.request.Request(u,headers={'User-Agent':'Mozilla/5.0'}),timeout=30).read().decode('utf-8','ignore')
+  h=public_bytes(u,16 * 1024 * 1024).decode('utf-8','ignore')
   t=re.sub(r'\s+',' ',re.sub(r'<[^>]+>',' ',h))
   f=lambda p:num(re.search(p,t).group(1))
   return dict(wr=f(r'([\d.]+) ?% Win Rate'),n=int(f(r'([\d,]+) Games')),avg=f(r'Average Emerald\+ Win Rate: ([\d.]+)'),
@@ -19,9 +20,9 @@ out={}
 for (c,pos),n in cnt.most_common():
   if n<3: continue
   k=f'{c}|{pos}'
-  try: out[k]=get(c,LANE[pos]); print(k,out[k]['wr'],out[k]['n'])
+  try: out[k]=get(c,LANE[pos])
   except Exception as e:
-    print(k,'не получилось',e)
+    print('Не удалось обновить среднее',type(e).__name__)
     if k in old: out[k]=old[k]
   time.sleep(1.5)
 out['_t']=time.strftime('%Y-%m-%d')

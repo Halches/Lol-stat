@@ -41,9 +41,15 @@ def is_icu_binary(entry):
     return name.startswith(("icuuc", "icuin", "icudt")) and name.endswith(".dll")
 
 
+# На Windows Qt использует Schannel. Не забирать дополнительный OpenSSL
+# с PATH машины сборки вместе с необязательным плагином Qt.
 a.binaries = [
     entry for entry in a.binaries if not is_icu_binary(entry)
+    # Распознавание статичных кадров не использует видео и FFmpeg.
+    and not Path(entry[0]).name.lower().startswith("opencv_videoio_ffmpeg")
+    and Path(entry[0]).name.lower() not in {"qopensslbackend.dll", "libcrypto-3-x64.dll", "libssl-3-x64.dll"}
 ]
+a.datas = [entry for entry in a.datas if not Path(entry[0]).name.lower().startswith("opencv_videoio_ffmpeg")]
 pyz = PYZ(a.pure)
 exe = EXE(pyz, a.scripts, a.binaries, a.datas, name="LoLHelperBeta-Qt", console=False, upx=False,
           icon=str(desktop / "assets/lolhelper-logo.ico"))
