@@ -1,6 +1,7 @@
 """Team roster and sidebar for ranked champion select."""
 
 import sys
+from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QPoint, QRectF, QSize, QSignalBlocker, Qt
@@ -106,12 +107,31 @@ def whole(value):
     return f"{value:,.0f}".replace(",", " ")
 
 
+def game_caption(mid, entry):
+    stamp = entry.get("playedAt")
+    when = (datetime.fromtimestamp(stamp/1000).strftime("%d.%m  %H:%M")
+            if type(stamp) in (int, float) and 0 < stamp < 10**13 else mid)
+    return when + ("   Победа" if entry["win"] else "   Поражение")
+
+
+def match_facts(mid, entry):
+    fields = [mid, f"{entry['champion']} · {ROLES.get(entry['role'], 'Роль неизвестна')}",
+              f"{entry['kills']} / {entry['deaths']} / {entry['assists']}   ·   {entry['duration']//60} мин"]
+    for key, name in (("cs", "CS"), ("damage", "Урон"), ("vision", "Обзор")):
+        value = entry.get(key)
+        if type(value) in (int, float):
+            fields.append(f"{name} {value:g} · {value*60/entry['duration']:.1f}/мин")
+    return "\n".join(fields)
+
+
 class CommentPopup(QDialog):
     def __init__(self, parent, tags, heading="Все комментарии"):
         super().__init__(parent, Qt.WindowType.Popup | Qt.WindowType.FramelessWindowHint)
         self.setObjectName("draftCommentPopup")
         self.setAccessibleName(heading)
-        self.setFixedWidth(parent.width())
+        profile = (parent.data.get("profile") or {}) if hasattr(parent, "data") else {}
+        evidence = profile.get("evidence") or {}
+        self.setFixedWidth(max(parent.width(), 284 if evidence else 0))
         layout = QVBoxLayout(self)
         layout.setContentsMargins(12, 10, 12, 10)
         title = label(heading, "draftTeam", wrap=True)
@@ -138,6 +158,31 @@ class CommentPopup(QDialog):
             detail = label(tag["detail"], "draftCommentDetail", wrap=True)
             detail.setAlignment(Qt.AlignmentFlag.AlignCenter)
             row.addWidget(detail)
+            ids = [mid for mid in tag.get("matches", []) if mid in evidence]
+            if ids:
+                select = QComboBox()
+                select.setProperty("automationId", f"draft_evidence_{parent.evidence_slot}_{tag['key']}")
+                select.setAccessibleName(f"Матчи по метке «{tag['label']}»")
+                select.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+                select.addItem(f"Показать матчи · {len(ids)}", "")
+                for mid in ids:
+                    caption = game_caption(mid, evidence[mid])
+                    if tag.get("key") == "session":
+                        active = mid in profile["session"]["current"]["matches"]
+                        caption += " · Сейчас" if active else " · Раньше"
+                    select.addItem(caption, mid)
+                row.addWidget(select)
+                facts = label("", "draftCommentDetail", wrap=True)
+                facts.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                facts.hide()
+                row.addWidget(facts)
+                def inspect(index, menu=select, value=facts):
+                    mid = menu.itemData(index)
+                    value.setText(match_facts(mid, evidence[mid]) if mid in evidence else "")
+                    value.setVisible(bool(value.text()))
+                    if value.text():
+                        self.scroll.ensureWidgetVisible(value)
+                select.currentIndexChanged.connect(inspect)
             rows.addLayout(row)
         rows.addStretch()
         self.scroll.setWidget(body)
@@ -148,7 +193,7 @@ class CommentPopup(QDialog):
             # Balance the right-side scrollbar so the text stays centered in the frame.
             scrollbar_width = self.scroll.verticalScrollBar().sizeHint().width()
             rows.setContentsMargins(scrollbar_width, 0, 0, 0)
-        self.scroll.setFixedHeight(min(248, list_height))
+        self.scroll.setFixedHeight(275 if evidence else min(248, list_height))
         layout.addWidget(self.scroll)
 
     def show_anchored(self, anchor):
@@ -283,6 +328,7 @@ class ChampionCard(QWidget):
             comment.hide()
             row.addWidget(comment, 1)
         row.addStretch()
+        self.evidence_slot = "local"
         self.more_comments = button("", self.show_comment_popup, "draftMoreComments")
         self.more_comments.setFixedHeight(18)
         self.more_comments.hide()
@@ -295,8 +341,7 @@ class ChampionCard(QWidget):
                 if self.popup_anchor is self.insight_button:
                     changed = data.get("insights") != self.data.get("insights")
                 else:
-                    changed = ((data.get("profile") or {}).get("tags")
-                               != (self.data.get("profile") or {}).get("tags"))
+                    changed = data.get("profile") != self.data.get("profile")
                 if changed or data.get("championKey") != self.data.get("championKey"):
                     self.close_comment_popup()
             self.data = data
@@ -367,14 +412,15 @@ class ChampionCard(QWidget):
                 set_tag(comment, tag["label"], tag["tone"], tag["detail"])
                 comment.setMaximumWidth(comment.fontMetrics().horizontalAdvance(tag["label"]) + 2)
         extra = len(tags) - len(self.comment_labels)
-        self.more_comments.setVisible(extra > 0)
-        if extra > 0:
-            self.more_comments.setText(f"+{extra}")
+        available = extra > 0 or any(tag.get("matches") for tag in tags)
+        self.more_comments.setVisible(available)
+        if available:
+            self.more_comments.setText(f"+{extra}" if extra > 0 else "⋯")
             self.more_comments.setToolTip(f"Показать все комментарии ({len(tags)})")
 
     def show_comment_popup(self):
         tags = (self.data.get("profile") or {}).get("tags") or []
-        if not self.more_comments.isVisible() or len(tags) <= len(self.comment_labels):
+        if not self.more_comments.isVisible() or not tags:
             return
         self.close_comment_popup()
         self.comment_popup = CommentPopup(self, tags)
@@ -391,6 +437,7 @@ class ChampionCard(QWidget):
     def close_comment_popup(self):
         if self.comment_popup is not None:
             self.comment_popup.close()
+            self.comment_popup.setParent(None)
             self.comment_popup.deleteLater()
             self.comment_popup = None
             self.popup_anchor = None
@@ -622,6 +669,15 @@ class DraftScreen(QWidget):
         self.personal = label("", "captionStrong", wrap=True)
         self.personal.hide()
         layout.addWidget(self.personal)
+        self.duel = QComboBox()
+        self.duel.setAccessibleName("Открыть встречу с этим чемпионом")
+        self.duel.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon)
+        self.duel.hide()
+        layout.addWidget(self.duel)
+        self.duel_detail = label("", "caption", wrap=True)
+        self.duel_detail.hide()
+        layout.addWidget(self.duel_detail)
+        self.duel.currentIndexChanged.connect(self.show_duel)
         layout.addWidget(damage)
 
         analysis, content = panel()
@@ -669,15 +725,45 @@ class DraftScreen(QWidget):
         self.build_status.setText(build_status)
         self.build_status.setVisible(bool(build_status))
 
+    def show_duel(self):
+        mid = self.duel.currentData()
+        item = next((r for r in (self.roster or {}).get("personal", []) if r["id"] == mid), None)
+        lines = []
+        if item:
+            lines.append(mid)
+            for minute, point in ((10, item.get("checkpoint10") or {}), (15, item)):
+                info = [f"{point[key]:+g} {caption}" for key, caption in (("diff", "CS"), ("gold", "зол."))
+                        if point.get(key) is not None]
+                if info:
+                    lines.append(f"{minute} мин   " + "   ·   ".join(info))
+            if item.get("d14") is not None:
+                lines.append(f"Смертей до 14 мин   {item['d14']}")
+            for moment in item.get("moments", []):
+                lines.append(f"{moment['start']//60}:{moment['start']%60:02d}   {moment['title']}   {moment['change']:+g}")
+        self.duel_detail.setText("\n".join(lines))
+        self.duel_detail.setVisible(bool(lines))
+
     def update_roster(self, roster):
         if roster == self.roster:
             return
+        previous = self.roster or {}
         self.roster = roster
         history = roster.get("personal") or []
+        if history != (previous.get("personal") or []) or roster.get("gameId") != previous.get("gameId"):
+            with QSignalBlocker(self.duel):
+                self.duel.clear()
+                self.duel.addItem("Открыть прошлую встречу", "")
+                for item in history:
+                    self.duel.addItem(game_caption(item["id"], item), item["id"])
+            self.duel.setVisible(bool(history))
+            self.show_duel()
         self.personal.setVisible(bool(history))
         if history:
             known = [r for r in history if r.get("gold") is not None]
             line = (f"\nВпереди к 15 мин в {sum(r['gold']>0 for r in known)} из {len(known)} игр" if known else "")
+            deaths = [r["d14"] for r in history if r.get("d14") is not None]
+            if deaths:
+                line += f"\nСмертей до 14 мин {sum(deaths)} за {len(deaths)} игр"
             self.personal.setText(f"Против {roster.get('versus')}   ·   Побед {sum(r['win'] for r in history)} из {len(history)}" + line)
             self.personal.setToolTip("\n".join(f"{r['id']}   ·   " + ("Победа" if r['win'] else "Поражение")
                                                 + (f"   ·   {r['gold']:+} зол." if r.get("gold") is not None else "")

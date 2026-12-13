@@ -1,6 +1,8 @@
 """Composition from visible champions and recent Solo/Duo profiles."""
 
 from copy import copy
+from itertools import takewhile
+from time import time
 from types import SimpleNamespace
 
 import core
@@ -86,9 +88,38 @@ def read_profile(client, identity):
     return name, history, rank
 
 
-def describe_profile(raw, champion_id, role):
+def match_ids(games):
+    return [f"EUW1_{g['gid']}" for g in games if type(g.get("gid")) is int and g["gid"] > 0]
+
+
+def session_form(games, role, now):
+    # Считаем перерыв от конца игры, а не от её начала.
+    cutoff = now
+    active, typical = [], []
+    for game in games:
+        start = game.get("t")
+        if type(start) is not int or not 0 < start <= now:
+            return None
+        if not typical and cutoff - (start + game["dur"] * 1000) <= 5400000:
+            active.append(game)
+            cutoff = start
+        else:
+            typical.append(game)
+    def same_position(group):
+        return [g for g in group if role and player_traits.role_of(g) == role]
+    active, typical = same_position(active), same_position(typical)[:10]
+    if not active or len(typical) < 3:
+        return None
+    def form(group):
+        return {"matches": match_ids(group), "count": len(group), "wins": sum(g["win"] for g in group),
+                "kda": round(sum(g["k"] + g["a"] for g in group) / max(1, sum(g["d"] for g in group)), 1)}
+    return {"current": form(active), "usual": form(typical)}
+
+
+def describe_profile(raw, champion_id, role, *, now=None, names=None):
     name, history, rank = raw
-    games = [game for game in player_traits.ranked_games(history) if game["q"] == 420]
+    games = [game for game in player_traits.ranked_games(history) if game["q"] == 420
+             and not game.get("remake") and type(game.get("win")) is bool][:20]
     result = {"name": name, "status": "ready", "tags": []}
     if rank:
         tier = TIER_RU.get(rank["tier"], rank["tier"])
@@ -98,6 +129,11 @@ def describe_profile(raw, champion_id, role):
         result["status"] = "unavailable" if history is None else "insufficient"
         return result
 
+    # Паттерны, для которых нужен полный набор полей, исключаем при неполных ответах клиента.
+    fields = ("cs", "vis", "dmg")
+    if not all(all(type(g.get(key)) in (int, float) for key in fields) for g in games):
+        games = [{k:v for k,v in g.items() if k != "cs"} for g in games]
+    games.sort(key=lambda g: g.get("t") or 0, reverse=True)
     summary = core.summarize_history(games, champion_id, role)
     result.update({key: summary[key] for key in ("n", "w", "on", "on_w", "kda")})
     reviewed_role = [game for game in games if role and player_traits.role_of(game) == role]
@@ -109,25 +145,53 @@ def describe_profile(raw, champion_id, role):
         by_key = {row[0]: row for row in rows}
         for key, detail, tone in by_key.values():
             if key in PLAYER_LABELS:
-                result["tags"].append({"label": PLAYER_LABELS[key], "detail": detail, "tone": tone})
+                if key in ("G1", "R1"):
+                    pool = games if abs(summary["streak"]) >= 3 else reviewed_role
+                    source = list(takewhile(lambda g: g["win"] == (key == "G1"), pool))
+                elif key == "R2":
+                    source = games[:5]
+                elif key == "N4":
+                    source = [g for g in games if player_traits.role_of(g)]
+                elif key in ("G7", "R3"):
+                    source = games
+                else:
+                    source = reviewed_role
+                if key in ("G6", "R8") and any(g.get("visionScore", g.get("vis")) is None for g in source):
+                    continue
+                result["tags"].append({"key": key, "label": PLAYER_LABELS[key], "detail": detail, "tone": tone,
+                                       "matches": match_ids(source)})
     if champion_id and len(result["tags"]) < 2 and not any(tag["label"] == PLAYER_LABELS["G7"] for tag in result["tags"]):
-        result["tags"].append({"label": f"На пике · {summary['on']}", "tone": "champion",
+        result["tags"].append({"key": "pick", "matches": match_ids(games), "label": f"На пике · {summary['on']}", "tone": "champion",
                                "detail": f"На выбранном чемпионе сыграно {summary['on']} из {len(games)} матчей выборки."})
     if reviewed_role and len(result["tags"]) < 2 and not any(tag["label"] == PLAYER_LABELS["N4"] for tag in result["tags"]):
-        result["tags"].append({"label": f"На роли · {len(reviewed_role)}", "tone": "champion",
+        result["tags"].append({"key": "role", "matches": match_ids(games), "label": f"На роли · {len(reviewed_role)}", "tone": "champion",
                                "detail": f"На назначенной роли сыграно {len(reviewed_role)} из {len(games)} матчей выборки."})
     for field, caption, threshold in (("cs", "Фарм", 7), ("vis", "Обзор", 1)):
         if (role == "UTILITY") != (field == "vis"):
             continue
         sample = [g for g in reviewed_role if type(g.get(field)) in (int, float)
-                  and type(g.get("gid")) is int and g["dur"] >= 900]
+                  and type(g.get("gid")) is int and g["gid"] > 0 and g["dur"] >= 900
+                  and (field != "vis" or g.get("visionScore", g["vis"]) is not None)]
         if len(sample) >= 3:
             games_above = [g for g in sample if g[field]*60/g["dur"] >= threshold]
             result["tags"].insert(0, dict(label=f"{caption} ≥ {threshold} · {len(games_above)}/{len(sample)}",
                 detail=f"{caption} в минуту не ниже {threshold} в {len(games_above)} из {len(sample)} игр от 15 минут.",
-                tone="champion", matches=[f"EUW1_{g['gid']}" for g in games_above]))
+                tone="champion", key=field, matches=match_ids(sample), passed=match_ids(games_above)))
+    form = session_form(games, role, int(time()*1000) if now is None else now)
+    if form:
+        current, usual = form["current"], form["usual"]
+        result["session"] = form
+        result["tags"].append(dict(key="session", label="Форма за сессию", tone="neutral",
+            detail=(f"На этой роли сейчас {current['wins']}/{current['count']} побед, KDA {current['kda']:g}. "
+                    f"Раньше {usual['wins']}/{usual['count']}, KDA {usual['kda']:g}. Перерыв до 90 минут."),
+            matches=current["matches"] + usual["matches"]))
+    result["evidence"] = {
+        f"EUW1_{g['gid']}": dict(playedAt=g.get("t"), win=g["win"], champion=(names or {}).get(str(g["champ"]), g["champ"]),
+            role=player_traits.role_of(g), duration=g["dur"], kills=g["k"], deaths=g["d"], assists=g["a"],
+            cs=g.get("cs"), damage=g.get("dmg"), vision=g.get("visionScore", g.get("vis")))
+        for g in games if type(g.get("gid")) is int and g["gid"] > 0}
     for tag in result["tags"]:
-        tag["detail"] += (f" · Solo/Duo, последние {len(games)} игр из загруженных 20. "
+        tag["detail"] += (f" · Solo/Duo, последние {len(games)} игр из загруженных {min(len(history), 20)}. "
                           f"На текущей позиции — {len(reviewed_role)}.")
     return result
 
@@ -170,7 +234,8 @@ class DraftProfiles:
                 self.pending = session, identity, executor.submit(read_profile, copy(client), identity)
             if profile:
                 role = card.get("manualRole") or card.get("effectiveRole") or card["role"]
-                card["profile"] = describe_profile(profile, ids.get(card["championKey"]), role)
+                card["profile"] = describe_profile(profile, ids.get(card["championKey"]), role,
+                                                   names={str(cid): key for key, cid in ids.items()})
             else:
                 card["profile"] = {"name": identity[1] if identity else None,
                                    "status": "loading" if now >= expires else "unavailable"}

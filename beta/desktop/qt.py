@@ -399,7 +399,9 @@ class Window(QWidget):
             ("draft_stats_tab", self.draft_screen.stats_tab), ("draft_build_tab", self.draft_screen.build_tab),
         ):
             self.automation.add(control, control_widget.text(), control_widget, "button")
+        self.automation.add("draft_duel", "Матч против этого чемпиона", self.draft_screen.duel, "choice")
         for (role, title), card in zip(ROLES.items(), self.draft_screen.cards["allies"]):
+            card.evidence_slot = role.lower()
             self.automation.add(f"draft_comments_{role.lower()}", f"Все комментарии · {title}",
                                 card.more_comments, "button")
         for side, title in (("allies", "союзник"), ("enemies", "соперник")):
@@ -833,6 +835,10 @@ class Window(QWidget):
         if active == self.draft_active:
             return
         self.draft_active = active
+        if not active:
+            self.draft_screen.duel.clear()
+            self.draft_screen.duel.hide()
+            self.draft_screen.roster = None
         (self.draft_import_slot if active else self.home_import_slot).addWidget(self.auto_import.bar)
         self.auto_import.bar.show()
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if active else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -894,7 +900,7 @@ class Window(QWidget):
 
     def set_draft_focus_order(self):
         screen = self.draft_screen
-        controls = [self.scroll, screen.stats_tab, screen.build_tab, *self.choice_widgets,
+        controls = [self.scroll, screen.stats_tab, screen.build_tab, screen.duel, *self.choice_widgets,
                     self.build_source_button, self.import_button, self.spell_button]
         for cards in screen.cards.values():
             for card in cards:

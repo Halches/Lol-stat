@@ -37,6 +37,8 @@ def live_cards(raw, catalog, role="", build=None, quick_buy=None, *, options=Non
         "gold": int(game.gold), "level": me["lvl"], "kda": [me["k"],me["d"],me["a"]],
         "role": game.role, "goldMinute": None}
     metrics = cards["metrics"]["visual"]
+    metrics["checkpointDeaths"] = me["d"] if me.get("deaths_known") else None
+    metrics["checkpointVision"] = me["ward"] if me.get("ward_known") else None
     goal = options.get("csTarget")
     rate = metrics["csMinute"]
     metrics["csTarget"] = goal

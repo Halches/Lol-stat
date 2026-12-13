@@ -362,6 +362,7 @@ class Game:
                 'riot': riot, 'c': champ_key(p, data), 'team': p.get('team'), 'pos': p.get('position') or '', 'lvl': p.get('level', 1),
                 'items': its, 'igold': data.items_value(its),
                 'k': sc.get('kills', 0), 'd': sc.get('deaths', 0), 'a': sc.get('assists', 0), 'cs': cs if type(cs) is int and cs >= 0 else None, 'ward': sc.get('wardScore', 0), 'ward_known': isinstance(sc.get('wardScore'),(int,float)),
+                'deaths_known': type(sc.get('deaths')) is int and sc['deaths'] >= 0,
                 'dead': p.get('isDead', False), 'respawn': p.get('respawnTimer', 0), 'smite': 'Smite' in spells, 'tp': 'Teleport' in spells,
                 'spells': re.findall(r'(Summoner(?!Spell)[A-Za-z]+?)(?:_|\b)', spells),
                 'keystone': ((p.get('runes') or {}).get('keystone') or {}).get('id'),

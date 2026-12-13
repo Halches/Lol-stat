@@ -545,7 +545,7 @@ class Companion:
         ranked = [r for r in rows if eligible(r)]
         candidates = [r for r in ranked if r["id"] == self.coach_target] + ranked[:20]
         for row in candidates:
-            if row.get("review") or now < self.coach_retry.get((account, row["id"]), 0):
+            if (row.get("review") or {}).get("schema") == 2 or now < self.coach_retry.get((account, row["id"]), 0):
                 continue
             job = self.context_executor.submit(load_review, copy(self.lcu), account, row, self.catalog)
             self.coach_job = account, row["id"], job
@@ -890,7 +890,9 @@ class Companion:
                 account = None
             if account and account == self.home_profile.get("_accountKey"):
                 roster["profileConfirmed"] = True
-                roster["comparisonPoints"] = comparison_points(self.home_profile["matches"], self.queue_id, key[1])
+                points = comparison_points(self.home_profile["matches"], self.queue_id, key[1], extended=True)
+                # Старые клиенты API читают медиану и размер выборки CS прямо в отметке.
+                roster["comparisonPoints"] = {m: {**v.get("cs", {}), **v} for m, v in points.items()}
                 roster["personal"] = matchup(self.home_profile["matches"], key[0], opposite, self.queue_id, key[1])
                 roster["versus"] = self.catalog["names"].get(opposite, opposite)
         if key != self.build_key or self.build_patch != self.catalog["patch"]:

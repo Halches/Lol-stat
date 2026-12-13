@@ -86,12 +86,20 @@ class MatchTools:
         metrics = cards["metrics"]["visual"]
         cs = metrics.get("cs")
         self.score = int(cs) if str(cs).isdigit() else None
-        if queue in (420, 440) and self.score is not None:
+        if queue in (420, 440):
             for minute in (10, 15):
                 point = (comparison or {}).get(str(minute))
-                if point and 0 <= stamp - minute*60 <= 3:
-                    delta = self.score - point["median"]
-                    message = f"{minute} мин · {self.score} CS · {delta:+g} к медиане за {point['count']} игр"
+                if not point or not 0 <= stamp - minute*60 <= 3:
+                    continue
+                fields = (("cs", self.score, "CS"), ("deaths", metrics.get("checkpointDeaths"), "смерт."),
+                          ("vision", metrics.get("checkpointVision"), "обзор"))
+                comparisons = []
+                for key, value, unit in fields:
+                    ref = point.get(key) or (point if key == "cs" and "median" in point else None)
+                    if ref and type(value) in (int, float) and value >= 0:
+                        comparisons.append(f"{value:g} {unit} ({value-ref['median']:+g} за {ref['count']} игр)")
+                if comparisons:
+                    message = f"{minute} мин · к медиане · " + " · ".join(comparisons)
                     self.record(("point", minute), message, stamp)
         self.target = prefs.training_goal.currentData()
         if queue == 3140 and self.target and self.score is None:
