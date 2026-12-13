@@ -6,7 +6,7 @@ from tempfile import NamedTemporaryFile
 from time import time
 
 FIELDS = {'profile','ranks','weekly','matches','historyAvailable','historyHasMore','historyInterrupted',
-          '_accountKey','trend','range','assetVersion','month'}
+          '_accountKey','trend','range','assetVersion','month','mastery'}
 
 
 class ProfileMemory:

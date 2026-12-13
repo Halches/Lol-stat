@@ -585,6 +585,8 @@ class Companion:
                            historyAvailable=profile["historyAvailable"] or previous["historyAvailable"],
                            historyHasMore=profile["historyHasMore"] or previous["historyHasMore"])
         if previous and previous.get("_accountKey") == profile.get("_accountKey"):
+            if profile.get("_accountKey") and profile.get("mastery") is None and previous.get("mastery") is not None:
+                profile = dict(profile, mastery=previous["mastery"])
             known = {row["id"]: row["review"] for row in previous["matches"] if row.get("review")}
             if known:
                 profile = dict(profile, matches=[dict(row, review=known[row["id"]]) if row["id"] in known else row

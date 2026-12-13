@@ -144,6 +144,9 @@ class LCU:
         page = self.history_page(puuid, n=n)
         return page[0] if page is not None else None
 
+    def champion_mastery(self, puuid):
+        return self.call(f'/lol-champion-mastery/v1/{puuid}/champion-mastery')
+
     def history_page(self, puuid, *, n=20, offset=0):
         """Return parsed games and whether the raw page reached the requested size."""
         try:
@@ -161,7 +164,12 @@ class LCU:
             p = next((x for x in g.get('participants') or [] if x.get('participantId') == pid), None)
             if not p or (g.get('gameDuration') or 0) < 300: continue
             st = p.get('stats') or {}
-            out.append({'win': bool(st.get('win')), 'champ': p.get('championId'), 'k': st.get('kills', 0), 'd': st.get('deaths', 0),
+            allies = [ally['championId'] for ally in g.get('participants') or []
+                      if ally.get('participantId') != pid and p.get('teamId') in (100, 200)
+                      and ally.get('teamId') == p['teamId'] and ally.get('championId')
+                      and g.get('queueId') not in (1700, 1710, 1740, 1750)]
+            out.append({'win': st.get('win') if type(st.get('win')) is bool else None,
+                        'allies': allies, 'champ': p.get('championId'), 'k': st.get('kills', 0), 'd': st.get('deaths', 0),
                         'a': st.get('assists', 0), 'q': g.get('queueId'), 't': g.get('gameCreation', 0),
                         'lane': ((p.get('timeline') or {}).get('lane') or ''), 'role': ((p.get('timeline') or {}).get('role') or ''),
                         'remake': bool(st.get('gameEndedInEarlySurrender')), 'visionScore': st.get('visionScore'),

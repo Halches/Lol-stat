@@ -20,6 +20,7 @@ else:
 from overlay_samples import SampleCard, ScoreboardDecoration
 from overlay_tab import TabFrameFinder
 from overlay_preferences import OverlayPreferences
+from desktop.overlay_gallery import CardSwitch, OverlayGallery
 from desktop.match_tools import MatchTools
 from overlay_themes import DEFAULT_THEME, MAX_SCALE, MIN_SCALE, THEMES, ThemePanel, asset_folder
 from palette import FG, LINE_STRONG
@@ -167,7 +168,7 @@ class OverlaySpec:
 
 OVERLAYS = (
     OverlaySpec("advice", "Текст помощника", "Фразы, выбранные в настройках помощника.",
-                partial(SampleCard, kind="metrics"), {"title": "Подсказка", "lines": ["Пример текстовой подсказки"]}, (.5, .75)),
+                partial(SampleCard, kind="metrics"), {"title": "Подсказка", "lines": ["Дракон появится через минуту"]}, (.5, .75)),
     OverlaySpec(
         "build", "Сборка в матче", "Предметы по порядку покупки, заклинания и руны из драфта.",
         BuildCard, {"example": True, "champion": "Виктор", "championKey": "Viktor", "items": [
@@ -401,21 +402,18 @@ class OverlayControls(QObject):
         self.preview_indicator = OverlaySurface("Предпросмотр", indicator)
         self.preview_indicator.set_interactive(False)
 
-        self.preferences, desktop_layout = panel()
+        self.preferences, desktop_layout = panel("overlayPreferences")
+        desktop_layout.setContentsMargins(0, 0, 0, 0)
+        self.gallery = OverlayGallery()
         self.preferences.installEventFilter(self)
-        desktop_layout.addWidget(label("Оверлеи", "section"))
-        desktop_layout.addWidget(label("В игре удерживайте Alt, чтобы открыть настройки или переместить карточку.", "caption", wrap=True))
         self.desktop_theme = QComboBox()
         self.desktop_theme.setAccessibleName("Тема оверлеев")
         for key, theme in THEMES.items():
             self.desktop_theme.addItem(theme.name, key)
-        desktop_layout.addLayout(self.setting_row("Тема", self.desktop_theme))
         self.desktop_scale, self.desktop_percent, desktop_slider = self.scale_controls()
-        desktop_layout.addLayout(desktop_slider)
         self.desktop_preview = QCheckBox("Предпросмотр в игре")
         self.desktop_preview.setToolTip("Показывает примерные данные поверх матча или тренировки.")
-        self.preferences_model = OverlayPreferences(self, desktop_layout, OVERLAYS)
-        desktop_layout.addWidget(label("Действующие в матче", "captionStrong"))
+        self.preferences_model = OverlayPreferences(self, desktop_layout, OVERLAYS, desktop_slider)
         self.laboratory = QWidget()
         laboratory_layout = QVBoxLayout(self.laboratory)
         laboratory_layout.setContentsMargins(0, 0, 0, 0)
@@ -507,7 +505,7 @@ class OverlayControls(QObject):
                 self.cards[spec.key] = OverlayCard(spec, settings, artwork, catalog)
                 self.cards[spec.key].before_drag = self.preferences_model.remember_move
             title = f"{spec.title} · демо" if spec.preview_only else spec.title
-            desktop_toggle = QCheckBox(title)
+            desktop_toggle = CardSwitch(title)
             game_toggle = QCheckBox(title)
             if spec.preview_only:
                 for toggle in (desktop_toggle, game_toggle):
@@ -521,19 +519,15 @@ class OverlayControls(QObject):
             preview = spec.card(artwork, catalog, demo=True)
             preview.set_content(spec.sample)
             self.samples[spec.key] = preview
-            setting_panel, setting_layout = panel("tile")
-            setting_layout.addWidget(desktop_toggle)
-            if spec.preview_only:
-                setting_layout.addWidget(label("Только демонстрация · нет игровых данных", "caption", wrap=True))
-            setting_layout.addWidget(label(spec.description, "caption", wrap=True))
+            self.gallery.add(spec, desktop_toggle, artwork, catalog, self.configure_card)
             laboratory_layout.addWidget(label(spec.title, "captionStrong"))
             laboratory_layout.addWidget(preview, alignment=Qt.AlignmentFlag.AlignLeft)
-            (laboratory_layout if spec.preview_only else desktop_layout).addWidget(setting_panel)
             drawer_checkboxes.addWidget(game_toggle)
             for toggle in (desktop_toggle, game_toggle):
                 toggle.setChecked(enabled and (self.previewing or not spec.preview_only))
                 toggle.toggled.connect(lambda checked, key=spec.key: self.set_enabled(key, checked))
 
+        self.gallery.arrange(600)
         desktop_layout.addWidget(self.laboratory_toggle)
         desktop_layout.addWidget(self.laboratory)
         self.timer = QTimer(self)
@@ -549,7 +543,7 @@ class OverlayControls(QObject):
     @staticmethod
     def setting_row(title, widget):
         row = QHBoxLayout()
-        row.addWidget(label(title, "captionStrong"))
+        row.addWidget(label(title, "captionStrong", wrap=True))
         row.addWidget(widget, 1)
         return row
 
@@ -619,6 +613,7 @@ class OverlayControls(QObject):
                 self.cards[key].card.set_appearance(theme, style["scale"] / 100)
             sample.set_appearance(theme, style["scale"] / 100)
             sample.setMinimumHeight(sample.sizeHint().height())
+            self.gallery.previews[key].style_sample(theme, style["opacity"])
 
     def refresh_preview_controls(self):
         for toggle in (self.desktop_preview, self.game_preview):
@@ -673,8 +668,20 @@ class OverlayControls(QObject):
             self.timer.stop()
         self.sync()
 
+    def configure_card(self, key):
+        target = self.preferences_model.target
+        target.setCurrentIndex(target.findData(key))
+        target.setFocus(Qt.FocusReason.OtherFocusReason)
+        scroll = self.preferences.parentWidget()
+        while scroll is not None and not isinstance(scroll, QScrollArea):
+            scroll = scroll.parentWidget()
+        if scroll is not None:
+            scroll.verticalScrollBar().setValue(target.mapTo(scroll.widget(), QPoint()).y() - 60)
+
     def eventFilter(self, watched, event):
         if watched is self.preferences and event.type() in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            if self.gallery.columns:
+                self.gallery.arrange(watched.width())
             height = watched.layout().totalHeightForWidth(watched.width())
             if height > 0 and watched.minimumHeight() != height:
                 watched.setMinimumHeight(height)
@@ -761,7 +768,7 @@ class OverlayControls(QObject):
         elif not tools.available:
             status = "Матч найден. Ждём актуальные данные игры."
         else:
-            available = [self.desktop[k].text() for k, card in self.match_contents.items() if card and k in self.desktop and self.desktop[k].isChecked()]
+            available = [self.desktop[k].accessibleName() for k, card in self.match_contents.items() if card and k in self.desktop and self.desktop[k].isChecked()]
             status = ("Игра активна." if foreground else "Переключитесь в окно игры.") + " Доступны " + (", ".join(available) or "только команды просмотра")
         if status != self.diagnosis:
             self.diagnosis = status

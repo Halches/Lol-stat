@@ -11,6 +11,7 @@ from PySide6.QtWidgets import QSizePolicy, QVBoxLayout, QWidget
 from desktop.task_queue import QueueExecutor
 from . import update_service as service
 from .widgets import button, label, panel
+from .navigation import navigation_icon
 
 
 class UpdatePage(QWidget):
@@ -39,7 +40,8 @@ class UpdatePage(QWidget):
         contents.addWidget(self.status)
         self.action = button("Проверить обновления", self.activate, "primary")
         contents.addWidget(self.action, alignment=Qt.AlignmentFlag.AlignLeft)
-        self.github = button("Все выпуски на GitHub ↗", lambda: QDesktopServices.openUrl(QUrl(service.RELEASES_URL)), "tab")
+        self.github = button("Все выпуски на GitHub", lambda: QDesktopServices.openUrl(QUrl(service.RELEASES_URL)), "tab")
+        self.github.setIcon(navigation_icon("external"))
         contents.addWidget(self.github, alignment=Qt.AlignmentFlag.AlignLeft)
         layout.addWidget(card)
         layout.addWidget(label("Последние патчноуты", "section", wrap=True))
@@ -57,7 +59,8 @@ class UpdatePage(QWidget):
                 text_widget.setSizePolicy(policy)
                 text_widget.setMinimumWidth(0)
             body.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse | Qt.TextInteractionFlag.TextSelectableByKeyboard)
-            link = button("Полный патчноут на GitHub ↗", lambda _checked=False, i=index: self.open_notes(i), "tab")
+            link = button("Полный патчноут на GitHub", lambda _checked=False, i=index: self.open_notes(i), "tab")
+            link.setIcon(navigation_icon("external"))
             for widget in (title, date, body, link):
                 contents.addWidget(widget)
             layout.addWidget(card)

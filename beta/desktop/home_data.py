@@ -124,6 +124,7 @@ class RankHistory:
 
 
 def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZE):
+    from desktop.champion_stats import mastery_rows
     now = now or datetime.now().astimezone()
     account = client.me()
     if not isinstance(account, dict) or not isinstance(account.get("puuid"), str) or not account["puuid"]:
@@ -158,6 +159,7 @@ def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZ
         matches.append({
             "id": f"EUW1_{row['gid']}", "champion": catalog["names"].get(champion, champion),
             "portrait": champion, "assetVersion": catalog["patch"], "win": row.get("win"),
+            "allies": [catalog["ids"][str(cid)] for cid in row.get("allies", []) if str(cid) in catalog["ids"]],
             "kda": [row.get(stat) for stat in ("k", "d", "a")], "playedAt": started_at(row),
             "position": position({"timeline": {"lane": row.get("lane"), "role": row.get("role")}}),
             "remake": bool(row.get("remake")), "vision": row.get("visionScore"),
@@ -166,7 +168,13 @@ def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZ
     start = rank_season_start(now)
     month_complete = available and (settled or oldest is not None and oldest < month)
     first_known_day = 1 if month_complete else datetime.fromtimestamp(oldest / 1000).day if oldest else now.day + 1
-    return {"profile": profile, "ranks": ranks, "weekly": weekly, "matches": matches,
+    mastery = None
+    if hasattr(client, "champion_mastery"):
+        try:
+            mastery = mastery_rows(client.champion_mastery(puuid), catalog)
+        except (OSError, ValueError, TypeError):
+            pass
+    return {"profile": profile, "ranks": ranks, "weekly": weekly, "matches": matches, "mastery": mastery,
             "historyAvailable": available, "historyHasMore": more, "historyInterrupted": interrupted,
             "_accountKey": hashlib.sha256(puuid.encode()).hexdigest(),
             "trend": rank_history.record(puuid, ranks, now, start),

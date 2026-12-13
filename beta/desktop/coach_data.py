@@ -61,6 +61,8 @@ def review(game, timeline, puuid, catalog):
         return None
     details = player_traits.detail_metrics(game, timeline, puuid)
     result = dict(opponent=opponent, role=role, name=catalog.get("names", {}).get(opponent, opponent),
+                  allies=[catalog["ids"][str(p.get("championId"))] for i, p in players.items()
+                          if i != pid and p.get("teamId") == side and str(p.get("championId")) in catalog.get("ids", {})],
                   d14=details.get("d14"), points={}, series=[], moments=[], objects=[])
     complete = (len(players) == 10 and all(sum(p.get("teamId") == team for p in players.values()) == 5
                                            for team in (100, 200)))

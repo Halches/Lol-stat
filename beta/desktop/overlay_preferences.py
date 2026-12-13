@@ -10,7 +10,7 @@ from desktop.layout_preview import LayoutPreview
 
 
 class OverlayPreferences:
-    def __init__(self, owner, layout, specs):
+    def __init__(self, owner, layout, specs, desktop_slider):
         self.owner = owner
         self.settings = owner.settings
         self.controls = {}
@@ -19,7 +19,13 @@ class OverlayPreferences:
         self.match_role = None
         self.profile = self.choice(layout, "profile", "Профиль карточек", {"common": "Общий", **ROLES})
         self.profile.currentIndexChanged.connect(lambda: self.activate(self.profile.currentData()))
-        self.auto = self.toggle(layout, "profile_auto", "Включать этот профиль при игре на выбранной позиции")
+        layout.addWidget(owner.gallery)
+        layout.addSpacing(10)
+        layout.addWidget(label("Оформление и профиль", "section"))
+        layout.addWidget(label("Удерживайте Alt в игре, чтобы открыть настройки или переместить карточки.", "caption", wrap=True))
+        layout.addLayout(owner.setting_row("Тема", owner.desktop_theme))
+        layout.addLayout(desktop_slider)
+        self.auto = self.toggle(layout, "profile_auto", "Включать профиль на выбранной позиции")
         self.auto.toggled.connect(lambda on: self.settings.setValue(self.prefix() + "automatic", on))
         layout.addWidget(label("Профиль хранит видимость, расположение, размер и непрозрачность карточек. "
                                "В матче профиль выбирается автоматически.", "caption", wrap=True))
@@ -27,12 +33,15 @@ class OverlayPreferences:
         self.scale = self.slider(layout, "card_scale", "Размер карточки", MIN_SCALE, MAX_SCALE)
         self.inherit = self.toggle(layout, "card_inherit", "Использовать общий масштаб")
         self.opacity = self.slider(layout, "card_opacity", "Непрозрачность", 30, 100)
+        back = self.bind("back_to_cards", button("К карточкам", self.return_to_card, "tab"),
+                         "Вернуться к выбранной карточке", "button")
+        layout.addWidget(back)
         self.target.currentIndexChanged.connect(self.reflect)
         self.scale.valueChanged.connect(lambda value: self.change("scale", value))
         self.opacity.valueChanged.connect(lambda value: self.change("opacity", value))
         self.inherit.toggled.connect(lambda on: self.change("scale", 0 if on else self.scale.value()))
         layout.addWidget(label("Во время матча", "captionStrong"))
-        self.compact = self.toggle(layout, "compact", "Показывать подробные показатели только при удержании Tab", False)
+        self.compact = self.toggle(layout, "compact", "Показывать детали, пока нажат Tab", False)
         self.tier = self.choice(layout, "tier", "Сравнение с рангом", {"off": "Выкл.", **TIER_RU}, "off")
         layout.addWidget(label("Фарм в минуту сравнивается с целью помощника. Средние ранга за матч берутся "
                                "из Lolalytics для этого чемпиона и позиции в EUW Solo/Duo.", "caption", wrap=True))
@@ -44,10 +53,10 @@ class OverlayPreferences:
                                     90: "1 минута 30 секунд"}, 60)
         self.duration = self.choice(layout, "alert_duration", "Показывать напоминание",
                                     {5: "5 секунд", 10: "10 секунд", 15: "15 секунд", 20: "20 секунд"}, 10)
-        self.alert_only = self.toggle(layout, "alert_only", "Скрывать события объектов между напоминаниями", False)
+        self.alert_only = self.toggle(layout, "alert_only", "Скрывать события между напоминаниями", False)
         self.advance.currentIndexChanged.connect(self.reflect_alert)
         self.reflect_alert()
-        self.tab_lane = self.toggle(layout, "tab_lane", "Сравнивать меня с соперником на линии при Tab", True)
+        self.tab_lane = self.toggle(layout, "tab_lane", "По Tab сравнивать с соперником на линии", True)
 
         layout.addWidget(label("Быстрый просмотр", "section"))
         keys = {0: "Выкл.", **{111+i: "F"+str(i) for i in (6, 7, 8, 9, 10, 11)}}
@@ -75,7 +84,7 @@ class OverlayPreferences:
         self.zone = self.choice(layout, "zone", "Проверить пересечения",
                                 {"Карта":"Мини-карта","Tab":"Таблица Tab","Магазин":"Магазин"}, "Карта")
         self.light = self.toggle(layout, "light", "Светлый фон для проверки читаемости", False)
-        self.full = self.toggle(layout, "sample_size", "Показать выбранную карточку в игровом размере", False)
+        self.full = self.toggle(layout, "sample_size", "Показать карточку в игровом размере", False)
         self.preview = LayoutPreview(self)
         self.issues = label("", "caption", wrap=True)
         layout.addWidget(self.preview)
@@ -88,6 +97,14 @@ class OverlayPreferences:
         self.last_move = None
         self.undo.setToolTip("Сначала переместите карточку.")
         layout.addWidget(self.undo)
+
+    def return_to_card(self):
+        key = self.target.currentData()
+        edit = self.owner.gallery.configure[key]
+        edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        scroll = getattr(self.owner.parent(), "scroll", None)
+        if scroll and scroll.widget().isAncestorOf(edit):
+            scroll.ensureWidgetVisible(self.owner.gallery.tiles[key])
 
     def remember_move(self, card):
         self.last_move = (card, card.position_key, self.settings.value(card.position_key))
@@ -233,7 +250,7 @@ class OverlayPreferences:
                     csTarget=self.settings.value("assistant/cs_target", 7.0, type=float))
 
     def state(self):
-        return dict(profile=self.active, role=self.match_role,
+        return dict(profile=self.active, role=self.match_role, selectedCard=self.target.currentData(),
                     hotkeys=dict(zip(("history", "guide", "pin", "reset"), [w.currentData() for w in self.keys])),
                     conflicts=self.conflicts, compatible=self.safe_mode.isChecked(), trainingCS=self.training_goal.currentData(),
                     layout=dict(display=self.display.currentData(), zone=self.zone.currentData(), light=self.light.isChecked(), actualSize=self.full.isChecked(),

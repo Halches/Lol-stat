@@ -51,6 +51,38 @@ def rank_scale(score):
     return f"{RANK_NAMES[TIERS[division // 4]]} {DIVISIONS[division % 4]}"
 
 
+class ResultBar(QWidget):
+    """Доли побед и поражений только среди матчей с известным исходом."""
+    def __init__(self, height=6):
+        super().__init__()
+        self.setFixedHeight(height)
+        self.setAccessibleName("Победы и поражения")
+        self.set_results(0, 0)
+
+    def set_results(self, wins, losses):
+        self.wins, self.losses = wins, losses
+        text = f"Победы — {wins}, поражения — {losses}" if wins + losses else "Нет известных результатов"
+        self.setAccessibleDescription(text)
+        self.setToolTip(text)
+        self.update()
+
+    def paintEvent(self, event):
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        bounds = QRectF(self.rect())
+        clip = QPainterPath()
+        clip.addRoundedRect(bounds, self.height() / 2, self.height() / 2)
+        painter.setClipPath(clip)
+        total = self.wins + self.losses
+        if not total:
+            painter.fillRect(bounds, GRID)
+            return
+        split = round(self.width() * self.wins / total)
+        gap = 1 if 2 < split < self.width() - 2 else 0
+        painter.fillRect(0, 0, split - gap, self.height(), QColor(palette.GOOD))
+        painter.fillRect(split + gap, 0, self.width() - split - gap, self.height(), QColor(palette.BAD))
+
+
 class Chart(QWidget):
     def __init__(self, title):
         super().__init__()
@@ -117,8 +149,14 @@ class RankChart(Chart):
             painter.drawText(QRectF(27, y - 8, left - 34, 16), Qt.AlignmentFlag.AlignVCenter, title)
 
         start, end = self.period
+        # Если замеры начались в середине сезона, пустые месяцы не должны
+        # сжимать историю в несколько пикселей у правого края.
+        if self.points[-1][0] - self.points[0][0] >= 86400000:
+            start, end = self.points[0][0], self.points[-1][0]
+        intervals = max(1, min(4, int(plot.width() / 72), int((end - start) / 86400000)))
         painter.setPen(MUTED)
-        for fraction in (0, 0.25, 0.5, 0.75, 1):
+        for index in range(intervals + 1):
+            fraction = index / intervals
             stamp = start + fraction * (end - start)
             name = datetime.fromtimestamp(stamp / 1000).strftime("%d.%m")
             x = plot.left() + fraction * plot.width()
@@ -140,6 +178,11 @@ class RankChart(Chart):
         painter.fillPath(area, tint)
         painter.setPen(QPen(ACCENT, 2.2))
         painter.drawPath(line)
+        if len(self.marks) == 1 or len(self.marks) <= plot.width() / 12:
+            painter.setBrush(ACCENT)
+            painter.setPen(QPen(QColor(palette.PANEL), 1))
+            for point, _, _ in self.marks:
+                painter.drawEllipse(point, 2.8, 2.8)
         if self.current_tier:
             self.draw_emblem(painter, self.marks[-1][0], 34, self.current_tier)
 
@@ -187,40 +230,42 @@ class MonthChart(Chart):
             return
         weekday, days = monthrange(self.month["year"], self.month["month"])
         weeks = (weekday + days + 6) // 7
-        cell = min(19, (self.height() - 23 - 6 * 3) / 7)
-        step = cell + 3
-        grid_width = weeks * step - 3
-        legend_width = 144
-        x = max(28, (self.width() - (28 + grid_width + 26 + legend_width)) / 2 + 28)
+        legend_width = min(148, max(118, self.width() * .36))
+        gap = 20 if self.width() >= 360 else 10
+        grid_width = min(290, self.width() - legend_width - gap - 2)
+        cell_width = (grid_width - 18) / 7
+        cell_height = min(26, (self.height() - 24 - (weeks - 1) * 3) / weeks)
+        x = (self.width() - grid_width - legend_width - gap) / 2
         y = 21
 
         painter.setPen(MUTED)
         for index, name in enumerate(WEEKDAYS):
-            painter.drawText(QRectF(x - 27, y + index * step, 22, cell),
-                             Qt.AlignmentFlag.AlignVCenter, name)
-        for week in range(weeks):
-            first = max(1, week * 7 - weekday + 1)
-            painter.drawText(QRectF(x + week * step - 2, 0, cell + 4, 16),
-                             Qt.AlignmentFlag.AlignCenter, str(first))
+            painter.drawText(QRectF(x + index * (cell_width + 3), 0, cell_width, 17),
+                             Qt.AlignmentFlag.AlignCenter, name)
 
         for day in range(1, days + 1):
-            week, row = divmod(weekday + day - 1, 7)
-            bounds = QRectF(x + week * step, y + row * step, cell, cell)
+            week, column = divmod(weekday + day - 1, 7)
+            bounds = QRectF(x + column * (cell_width + 3), y + week * (cell_height + 3), cell_width, cell_height)
             self.cells[day] = bounds
             count = self.day_count(day)
             painter.setBrush(self.color(count))
-            if day == self.month["today"] or self.hasFocus() and day == self.selected_day:
-                painter.setPen(QPen(QColor("#d7e2e9"), 1.5))
+            if self.hasFocus() and day == self.selected_day:
+                painter.setPen(QPen(QColor(palette.FG), 2))
+            elif day == self.month["today"]:
+                painter.setPen(QPen(ACCENT, 1.5))
             elif count is None:
                 painter.setPen(QPen(GRID))
             else:
                 painter.setPen(Qt.PenStyle.NoPen)
             painter.drawRoundedRect(bounds, 3, 3)
+            ink = palette.MUTED if count is None else palette.BG if count >= 4 else "#ffffff"
+            painter.setPen(QColor(ink))
+            painter.drawText(bounds, Qt.AlignmentFlag.AlignCenter, str(day))
 
-        self.draw_legend(painter, x + grid_width + 26, legend_width)
+        self.draw_legend(painter, x + grid_width + gap, legend_width)
 
     def draw_legend(self, painter, x, width):
-        y = (self.height() - 56) / 2
+        y = (self.height() - 86) / 2
         painter.setPen(MUTED)
         painter.drawText(QRectF(x, y, width, 17), Qt.AlignmentFlag.AlignCenter, "Матчей за день")
         step = width / len(ACTIVITY_SCALE)
@@ -231,6 +276,11 @@ class MonthChart(Chart):
             painter.drawRoundedRect(QRectF(left + (step - 14) / 2, y + 22, 14, 14), 3, 3)
             painter.setPen(MUTED)
             painter.drawText(QRectF(left, y + 39, step, 16), Qt.AlignmentFlag.AlignCenter, title)
+        painter.setPen(GRID)
+        painter.setBrush(QColor(palette.BG))
+        painter.drawRoundedRect(QRectF(x + width / 2 - 48, y + 68, 14, 14), 3, 3)
+        painter.setPen(MUTED)
+        painter.drawText(QRectF(x + width / 2 - 26, y + 66, 78, 18), Qt.AlignmentFlag.AlignVCenter, "Нет данных")
 
     @staticmethod
     def color(count):
@@ -274,7 +324,7 @@ class MonthChart(Chart):
         self.update()
 
     def keyPressEvent(self, event):
-        offsets = {Qt.Key.Key_Left: -7, Qt.Key.Key_Right: 7, Qt.Key.Key_Up: -1, Qt.Key.Key_Down: 1}
+        offsets = {Qt.Key.Key_Left: -1, Qt.Key.Key_Right: 1, Qt.Key.Key_Up: -7, Qt.Key.Key_Down: 7}
         offset = offsets.get(event.key())
         if offset is None or not self.cells or self.selected_day is None:
             super().keyPressEvent(event)
