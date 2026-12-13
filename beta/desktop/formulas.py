@@ -1,12 +1,12 @@
-"""Интерактивные формулы и защитная рекомендация для действующего Qt-клиента."""
+"""Интерактивные формулы и сравнение характеристик по ручному вводу."""
 from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import (QWidget, QGridLayout, QDoubleSpinBox,
                                QLabel, QComboBox, QSizePolicy)
 from . import game_formulas as f
-from .defense_advice import SECTIONS, STAT_NAMES
-from .formula_widgets import Page, Panel, Label, Button, row, combo, check
+from .defense_advice import SECTIONS, STAT_NAMES, manual_comparison
+from .formula_widgets import Page, Panel, Label, row, combo, check
 from .formula_charts import FormulaChart, fmt
 from .palette import ACCENT
 
@@ -59,15 +59,6 @@ def spin(value, low=0, high=100000, step=1, digits=1):
     return control
 
 
-def refresh_number(field, value, automatic=False, missing=False):
-    # Игровой снимок не должен прерывать ввод до Enter / потери фокуса.
-    if not automatic and (field.hasFocus() or field.lineEdit().hasFocus()):
-        return
-    with QSignalBlocker(field):
-        field.setSpecialValueText('—' if missing else '')
-        field.setValue(field.minimum() if missing else value)
-
-
 def source_link(title, page):
     label = QLabel(f'<a style="color:{ACCENT}" href="https://wiki.leagueoflegends.com/en-us/{page}">{title} · League of Legends Wiki</a>')
     label.setOpenExternalLinks(True)
@@ -85,58 +76,38 @@ def flexible_combo(options, value, changed):
 
 
 class DefenseSummary(Panel):
-    def __init__(self, app, compact=False):
+    def __init__(self, app):
         super().__init__(padding=10)
-        self.app, self.compact, self.snapshot = app, compact, None
-        self.box.addWidget(Label('Защитная покупка', 16, 'gold', serif=True))
-        self.winner = Label('', 13, 'good', bold=True)
-        self.detail, self.source = Label('', 10), Label('', 9, 'mute')
-        self.box.addWidget(self.winner)
+        self.app = app
+        self.box.addWidget(Label('Сравнение на равный бюджет', 16, 'gold', serif=True))
+        self.detail = Label('', 11)
         self.box.addWidget(self.detail)
         self.chart = FormulaChart()
-        if not compact:
-            self.box.addWidget(self.chart)
-        self.box.addWidget(self.source)
-        if compact:
-            self.box.addWidget(Button('Открыть формулы', app.open_formulas))
+        self.box.addWidget(self.chart)
         self.refresh()
 
     def refresh(self):
-        self.snapshot = snap = self.app.defense_advisor.snapshot()
-        self.source.setText(snap['source'])
+        self.snapshot = snap = manual_comparison(self.app.s['formulas'])
         comparison = snap['comparison']
-        if not self.compact:
-            self.chart.setVisible(comparison is not None)
+        self.chart.setVisible(comparison is not None)
         if comparison is None:
-            self.winner.setText(snap['reason'])
-            self.detail.setText('Ручной калькулятор доступен во вкладке «Формулы».' if self.compact else
-                                'Для ручного расчёта отключи получение характеристик и долей урона из игры.')
+            self.detail.setText(snap['reason'])
             self.chart.set_bars([])
             return
         rows = comparison['rows']
-        names = ' / '.join(STAT_NAMES[key] for key in comparison['winners'])
-        best = max(item['gain'] for item in rows)
-        self.winner.setText(f'{names} · +{fmt(best * 100)}% живучести' if len(comparison['winners']) == 1
-                            else f'Равноценные варианты: {names} · +{fmt(best * 100)}%')
         self.chart.set_bars([(STAT_NAMES[item['key']], item['gain'] * 100) for item in rows], '% живучести')
-        budget = self.app.defense_advisor.options['budget']
-        if self.compact:
-            self.detail.setText(f'На {fmt(budget, 0)} золота · ' + ' · '.join(
-                f"{STAT_NAMES[item['key']]} +{fmt(item['gain'] * 100)}%" for item in rows))
-        else:
-            self.detail.setText(f'Равная стоимость: {fmt(budget, 0)} золота · ' + ' · '.join(
-                f"+{fmt(item['amount'])} {STAT_NAMES[item['key']]}" for item in rows))
+        self.detail.setText(f"{fmt(snap['budget'], 0)} золота   ·   " + '   ·   '.join(
+            f"{STAT_NAMES[item['key']]} +{fmt(item['amount'])}" for item in rows))
 
 
 class DefenseControls(Panel):
     def __init__(self, app):
         super().__init__()
         self.app = app
-        opts = app.defense_advisor.options
-        self.auto_stats = check('Статы из текущей игры', opts['auto_stats'], self.change_modes)
-        self.auto_damage = check('Автооценка состава урона', opts['auto_damage'], self.change_modes)
-        self.box.addWidget(self.auto_stats)
-        self.box.addWidget(self.auto_damage)
+        opts = app.s['formulas']
+        self.box.addWidget(Label('Ручной расчёт', 14, 'gold', bold=True))
+        self.box.addWidget(Label('Введи максимальное здоровье, броню, сопротивление магии и бюджет. '
+                                 'При изменении доли урона остальные доли пересчитаются до 100%.', 10, 'mute'))
         grid = ParameterGrid()
         self.fields, self.shares = {}, {}
         for key in STAT_NAMES:
@@ -148,8 +119,6 @@ class DefenseControls(Panel):
         self.budget.valueChanged.connect(self.change_budget)
         grid.add(Label('Бюджет, золота', 10), self.budget)
         self.box.addWidget(grid)
-        self.gold = Button('Взять доступное золото', self.use_gold)
-        self.box.addWidget(self.gold)
         self.box.addWidget(Label('Состав урона, %', 13, 'gold'))
         shares = ParameterGrid()
         for key, title, icon in [('physical', 'Физический', 'ad'), ('magic', 'Магический', 'ap'), ('true', 'Истинный', 'adaptive')]:
@@ -161,60 +130,36 @@ class DefenseControls(Panel):
         self.basis = flexible_combo({'raw': 'Доли исходного урона · до защиты', 'received': 'Доли полученного урона · после защиты'},
                            opts['basis'], self.change_basis)
         self.box.addWidget(self.basis)
-        self.status = Label('', 10, 'mute')
-        self.box.addWidget(self.status)
         self.refresh()
 
     def changed(self):
         self.app.s.save()
         self.app.refresh_defense()
 
-    def change_modes(self, *args):
-        self.app.defense_advisor.options.update(auto_stats=self.auto_stats.isChecked(), auto_damage=self.auto_damage.isChecked())
-        self.changed()
-
     def change_stat(self, key, value):
-        self.app.defense_advisor.options['stats'][key] = value
+        self.app.s['formulas']['stats'][key] = value
         self.changed()
 
     def change_budget(self, value):
-        self.app.defense_advisor.options['budget'] = value
+        self.app.s['formulas']['budget'] = value
         self.changed()
 
     def change_share(self, key, value):
-        opts = self.app.defense_advisor.options
+        opts = self.app.s['formulas']
         keys = ('physical', 'magic', 'true')
         values = f.rebalance_mix(tuple(opts['mix'][k] for k in keys), keys.index(key), value)
         opts['mix'] = dict(zip(keys, values))
         self.changed()
 
     def change_basis(self, value):
-        self.app.defense_advisor.options['basis'] = value
+        self.app.s['formulas']['basis'] = value
         self.changed()
 
-    def use_gold(self):
-        gold = self.app.defense_advisor.gold
-        if gold is not None:
-            self.budget.setValue(gold)
-
     def refresh(self):
-        opts = self.app.defense_advisor.options
-        snap = self.app.defense_advisor.snapshot()
-        values = snap['stats'] or opts['stats']
-        for key, field in self.fields.items():
-            refresh_number(field, values[key], opts['auto_stats'], opts['auto_stats'] and snap['stats'] is None)
-            field.setEnabled(not opts['auto_stats'])
-        values = dict(zip(('physical', 'magic', 'true'), (v * 100 for v in snap['mix']))) if snap['mix'] is not None else opts['mix']
+        opts = self.app.s['formulas']
         for key, field in self.shares.items():
-            refresh_number(field, values[key], opts['auto_damage'], opts['auto_damage'] and snap['mix'] is None)
-            field.setEnabled(not opts['auto_damage'])
-        self.basis.setEnabled(not opts['auto_damage'])
-        with QSignalBlocker(self.basis):
-            self.basis.setCurrentIndex(self.basis.findData(snap['basis']))
-        self.gold.setEnabled(self.app.defense_advisor.gold is not None and not self.app.defense_advisor.stale)
-        refresh_number(self.budget, opts['budget'])
-        self.status.setText((('Статы из игры · максимальное здоровье' if snap['stats'] else 'Статы из игры пока недоступны') if opts['auto_stats'] else 'Ручные характеристики') +
-                            ' · ' + ('Исходные доли — приближённая оценка' if opts['auto_damage'] else 'Доли введены вручную'))
+            with QSignalBlocker(field):
+                field.setValue(opts['mix'][key])
 
 
 # Ключ, подпись, начальное значение, минимум, максимум, шаг, игровая иконка.
@@ -373,7 +318,7 @@ class FormulasPage(Page):
     def __init__(self, app, **state):
         super().__init__(app)
         self.title('Формулы и характеристики')
-        self.note('Меняй параметры: результат, подстановка и график пересчитываются вместе. Иконки взяты из игровых ресурсов.')
+        self.note('Измени параметры, чтобы увидеть результат, подстановку в формулу и график.')
         self.section = flexible_combo(SECTIONS, app.s['formulas']['section'], self.select_section)
         self.box.addWidget(self.section)
         defense = Panel(kind=None, padding=0)
@@ -385,7 +330,7 @@ class FormulasPage(Page):
         defense.box.addWidget(self.expression)
         defense.box.addWidget(Label('Сравнение характеристик на равную стоимость, без пассивных эффектов предметов и рецептов. '
                                    'Цены: 150 HP / 400 золота; 15 брони / 300; 20 MR / 400. Дробные прибавки — теоретическая ценность статов. '
-                                   'Лечение, щиты, пробивание врагов и урон в процентах от HP в этой рекомендации не моделируются.', 10, 'mute'))
+                                   'Лечение, щиты, пробивание врагов и урон в процентах от HP в этом расчёте не моделируются.', 10, 'mute'))
         defense.box.addWidget(source_link('Смешанное эффективное здоровье', 'Health'))
         defense.chart = self.summary.chart
         self.sections = {'defense': defense}
@@ -395,10 +340,21 @@ class FormulasPage(Page):
             self.sections[key] = calculator
             self.box.addWidget(calculator)
         self.select_section(app.s['formulas']['section'], save=False)
-        self.refresh_live()
+        self.refresh_defense()
+
+    def register(self, api):
+        api.add("formula_section", "Раздел формул", self.section, "choice")
+        for key, field in self.controls.fields.items():
+            api.add("formula_defense_" + key, STAT_NAMES[key], field, "number")
+        for key, title in (("physical", "Физический"), ("magic", "Магический"), ("true", "Истинный")):
+            api.add("formula_defense_" + key, title + " урон, %", self.controls.shares[key], "number")
+        api.add("formula_defense_budget", "Бюджет в золоте", self.controls.budget, "number")
+        api.add("formula_defense_basis", "Доли урона до или после защиты", self.controls.basis, "choice")
 
     def view_state(self):
-        return {}
+        if not self.isEnabled():
+            return dict(available=False, mode="manual", comparison=None)
+        return dict(self.summary.snapshot, available=True, section=self.section.currentData())
 
     def select_section(self, key, save=True):
         if not hasattr(self, 'sections') or key not in self.sections:
@@ -410,7 +366,7 @@ class FormulasPage(Page):
         if save:
             self.app.s.save()
 
-    def refresh_live(self):
+    def refresh_defense(self):
         self.controls.refresh()
         self.summary.refresh()
         snap = self.summary.snapshot

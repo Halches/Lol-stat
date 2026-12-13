@@ -325,6 +325,7 @@ class Companion:
         self.lcu = client or lcu.LCU()
         self.rune_guard = None
         self.voice_context = {}
+        self.overlay_context = {}
         self.voice_current_read = False
         self.catalog = read_catalog()
         self.executor = QueueExecutor(max_workers=2, priority=40)
@@ -545,7 +546,7 @@ class Companion:
         ranked = [r for r in rows if eligible(r)]
         candidates = [r for r in ranked if r["id"] == self.coach_target] + ranked[:20]
         for row in candidates:
-            if row.get("review") or now < self.coach_retry.get((account, row["id"]), 0):
+            if (row.get("review") or {}).get("schema") == 2 or now < self.coach_retry.get((account, row["id"]), 0):
                 continue
             job = self.context_executor.submit(load_review, copy(self.lcu), account, row, self.catalog)
             self.coach_job = account, row["id"], job
@@ -794,6 +795,7 @@ class Companion:
             self.catalog_job = self.executor.submit(self.update_catalog, self.catalog)
 
     def read_status(self, now, role_change=None):
+        self.overlay_context = {}
         self.voice_current_read = False
         self.refresh_catalog(now)
         previous = self.flow_connection
@@ -845,6 +847,11 @@ class Companion:
         self.role_draft_id = None
         self.role_overrides.clear()
         match_id = game.get("gameId")
+        # Настоящая игра в обычном Ущелье. Не активируем драфт, голос и историю ранговых игр.
+        if (self.euw and phase in PLAYING and queue in (400, 430, 490)
+                and type(match_id) is int and match_id > 0):
+            self.overlay_context = dict(active=True, limited=True, generation=self.flow_generation,
+                                        gameId=match_id, observedAt=now, queue=queue)
         tracked_game = (self.game is not None and queue in {None, *LIVE_QUEUES}
                         and (match_id is None or type(match_id) is int and match_id in (0, self.game)))
         if phase in PLAYING | ENDED and ((self.euw and queue in LIVE_QUEUES) or tracked_game):
@@ -890,7 +897,9 @@ class Companion:
                 account = None
             if account and account == self.home_profile.get("_accountKey"):
                 roster["profileConfirmed"] = True
-                roster["comparisonPoints"] = comparison_points(self.home_profile["matches"], self.queue_id, key[1])
+                points = comparison_points(self.home_profile["matches"], self.queue_id, key[1], extended=True)
+                # Старые клиенты API читают медиану и размер выборки CS прямо в отметке.
+                roster["comparisonPoints"] = {m: {**v.get("cs", {}), **v} for m, v in points.items()}
                 roster["personal"] = matchup(self.home_profile["matches"], key[0], opposite, self.queue_id, key[1])
                 roster["versus"] = self.catalog["names"].get(opposite, opposite)
         if key != self.build_key or self.build_patch != self.catalog["patch"]:

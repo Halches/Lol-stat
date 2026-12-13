@@ -4,11 +4,19 @@ from concurrent.futures import CancelledError
 from PySide6.QtCore import QObject, Signal, QTimer
 from desktop.task_queue import QueueExecutor
 from .voice_assistant import read_live
+from .build_compatibility import normalize_patch
 from .voice_rules import Catalog, game_snapshot
 from .quick_buy import QuickBuyReader
-from .overlay_data import fetch_tier, lane_comparison, objective_alert, purchase_card
+from .overlay_data import fetch_tier, lane_comparison, objective_alert, purchase_card, role_metrics, upcoming
 from rank_labels import TIER_RU
 from .worker import foreground_game
+
+
+def overlay_context(companion):
+    limited = getattr(companion, "overlay_context", None)
+    if isinstance(limited, dict) and limited.get("limited") is True:
+        return limited
+    return companion.voice_context or {}
 
 
 def live_cards(raw, catalog, role="", build=None, quick_buy=None, *, options=None, comparison=None):
@@ -37,12 +45,26 @@ def live_cards(raw, catalog, role="", build=None, quick_buy=None, *, options=Non
         "gold": int(game.gold), "level": me["lvl"], "kda": [me["k"],me["d"],me["a"]],
         "role": game.role, "goldMinute": None}
     metrics = cards["metrics"]["visual"]
-    goal = options.get("csTarget")
+    metrics["checkpointDeaths"] = me["d"] if me.get("deaths_known") else None
+    metrics["checkpointVision"] = me["ward"] if me.get("ward_known") else None
+    limited = options.get("limited", False)
+    practice = game.mode == "PRACTICETOOL" or options.get("queue") == 3140
+    if limited and game.mode != "CLASSIC":
+        return {}
+    metrics.update(role_metrics(game, practice))
+    metrics["limited"] = limited
+    game_patch = normalize_patch(options.get("gamePatch"))
+    metrics["guideCompatible"] = bool(version and (not game_patch or game_patch == normalize_patch(version)))
+    if game.opp and sum(p["pos"] == game.role for p in game.allies) == 1:
+        metrics["opponent"] = game.opp["c"]
+    goal = None if limited or game.role == "UTILITY" else options.get("csTarget")
     rate = metrics["csMinute"]
+    metrics["source"] = "Данные игры"
+    metrics["targetSource"] = "Цель помощника" if goal else None
     metrics["csTarget"] = goal
     metrics["csDelta"] = round(rate - goal, 1) if goal and rate is not None else None
     metrics["kdaRatio"] = round((me["k"] + me["a"]) / max(1, me["d"]), 1)
-    rank = comparison(game, options.get("tier")) if comparison else None
+    rank = comparison(game, options.get("tier")) if comparison and not (limited or practice) else None
     metrics["rank"] = rank
     metrics["kdaDelta"] = (round(metrics["kdaRatio"] - rank["kda"], 1)
                            if rank and rank.get("kda") is not None else None)
@@ -56,6 +78,10 @@ def live_cards(raw, catalog, role="", build=None, quick_buy=None, *, options=Non
         for event in events[-3:]] or ["Событий объектов пока нет"]}
     cards["objectives"]["visual"] = {"events": [{"kind": e["EventName"], "elapsed": max(0,int(game.t-e["EventTime"]))}
                                                 for e in events]}
+    nearest = upcoming(game)
+    cards["objectives"]["visual"]["nearest"] = nearest
+    if game.role == "JUNGLE" and nearest:
+        metrics["next"] = nearest
     alert = objective_alert(game, options.get("advance", 60), options.get("duration", 10))
     cards["objectives"]["visual"]["alert"] = alert
     if alert:
@@ -95,6 +121,8 @@ def live_cards(raw, catalog, role="", build=None, quick_buy=None, *, options=Non
                                    "differences": differences, "version": version, "myTeam": game.my_team,
                                    "players": [{"c": p["c"], "team": p["team"], "gold": p["igold"]} for p in game.players]}
         cards["tab"]["visual"]["lane"] = cards.get("lane", {}).get("visual", {}).get("lane")
+    if limited:
+        return {key: cards[key] for key in ("metrics", "standings", "objectives")}
     if options.get("purchaseEnabled", True) and value(me) is not None:
         purchase = purchase_card(game, catalog, build, quick_buy, options.get("purchaseSource", "quick_buy"),
                                  options.get("gamePatch"))
@@ -170,11 +198,13 @@ class LiveFeed(QObject):
     def poll(self):
         if self.closed:
             return
-        context = self.companion.voice_context or {}
+        context = overlay_context(self.companion)
         now = monotonic()
         active = context.get("active") and context.get("gameId") and now - context.get("observedAt", 0) < 4
         session = (context.get("generation"), context.get("gameId"))
-        options = dict(self.options(), purchaseEnabled=self.purchase_enabled(),
+        limited = context.get("limited", False)
+        options = dict(self.options(), limited=limited, queue=context.get("queue", getattr(self.companion, "queue_id", None)),
+                       purchaseEnabled=not limited and self.purchase_enabled(),
                        gamePatch=getattr(self.companion, "game_patch", None))
         draft = options.get("purchaseSource") == "draft"
         bounds = foreground_game() if active and options["purchaseEnabled"] and not draft else None

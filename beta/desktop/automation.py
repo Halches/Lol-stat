@@ -39,7 +39,7 @@ def schema():
         "endpoint": SOCKET_NAME,
         "instanceEndpointPattern": f"{SOCKET_NAME}-pid-<processId>",
         "capabilities": {"automaticControls": True, "typedInputs": True, "backgroundOperations": True,
-                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "tierList", "draft", "build", "autoImport", "coach", "tasks", "recommendations", "updates", "overlays", "assistant"]},
+                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "tierList", "draft", "build", "autoImport", "coach", "formulas", "tasks", "recommendations", "updates", "overlays", "assistant"]},
         "transport": "Qt local socket, one UTF-8 JSON request and response per connection, each terminated by LF",
         "methods": {
             "describe": {"request": {"method": "describe"}, "result": "Protocol and live control catalog"},
@@ -244,6 +244,8 @@ class AutomationServer(QObject):
         if name == "navigation":
             return {"page": self.window.home_page, "collapsed": self.window.navigation_collapsed(),
                     "automatic": not self.window.settings.contains("navigation/collapsed")}
+        if name == "formulas":
+            return self.window.formulas_page.view_state()
         if name == "coach":
             return self.window.coach.model
         if name == "autoImport":

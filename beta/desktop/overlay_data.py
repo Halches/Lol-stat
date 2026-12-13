@@ -10,10 +10,8 @@ from .voice_catalog import ROLES
 from .voice_rules import valid_number
 
 
-def objective_alert(game, advance, duration):
-    """Для каждого появления есть одно окно. Пауза и переподключение его не продлевают."""
-    if not advance or game.mode not in ("CLASSIC", "PRACTICETOOL"):
-        return None
+def upcoming(game, advance=None, duration=0):
+    """Ближайшее подтверждённое расписанием появление или начало окна оповещения."""
     schedule = game.objectives(practice=True)
     candidates = []
     for index, (key, name) in enumerate((
@@ -24,12 +22,35 @@ def objective_alert(game, advance, duration):
         if spawn is None:
             continue
         left = spawn - game.t
-        if max(0, advance - duration) < left <= advance:
+        if (left > 0 if advance is None else max(0, advance - duration) < left <= advance):
             candidates.append((left, index, key, name, spawn))
     if not candidates:
         return None
     left, index, key, name, spawn = min(candidates)
     return dict(kind=key, name=name, icon=index, spawn=spawn, seconds=math.ceil(left))
+
+
+def objective_alert(game, advance, duration):
+    if not advance or game.mode not in ("CLASSIC", "PRACTICETOOL"):
+        return None
+    return upcoming(game, advance, duration)
+
+
+def role_metrics(game, practice):
+    me = game.me
+    result = {}
+    if me["ward_known"] and valid_number(me["ward"]) and me["ward"] >= 0:
+        result["vision"] = round(me["ward"], 1)
+    allies = [p.get("scores") or {} for p in game.raw["allPlayers"] if p["team"] == game.my_team]
+    if (not practice and len(allies) == 5 and game.enemies
+            and len({p["riot"] for p in game.allies if p["riot"]}) == 5
+            and all(type(s.get("kills")) is int and s["kills"] >= 0 for s in allies)
+            and type(me["a"]) is int and me["a"] >= 0):
+        kills = sum(s["kills"] for s in allies)
+        own = next(p["scores"] for p, parsed in zip(game.raw["allPlayers"], game.players) if parsed is me)
+        if kills and "assists" in own and me["k"] + me["a"] <= kills:
+            result["participation"] = round(100 * (me["k"] + me["a"]) / kills)
+    return result
 
 
 def lane_comparison(game, names):

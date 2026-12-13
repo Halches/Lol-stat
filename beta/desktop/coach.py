@@ -121,6 +121,9 @@ class CoachPage(QWidget):
         self.events = note(layout)
         self.bench = note(layout)
         self.objects = note(layout)
+        self.examples = field(layout, "object_match", "Открыть похожий эпизод из другого матча")
+        layout.setStretch(layout.count()-1, 0)
+        self.examples.activated.connect(lambda *_: self.goto(self.examples.currentData()))
         self.lane = note(layout)
         self.duels = field(layout, "duel", "Предыдущая встреча на этой линии")
         layout.setStretch(layout.count()-1, 0)
@@ -136,7 +139,7 @@ class CoachPage(QWidget):
         self.stop = action(actions, "stop", "Отменить", self.stop_goal)
         controls.addLayout(actions)
         layout.addLayout(controls)
-        layout = section("Последние 7 дней")
+        layout = section("Динамика результатов")
         self.week = note(layout)
         self.revisit = action(layout, "revisit", "Открыть матч с потерей перевеса", self.revisit_match)
         box.addStretch()
@@ -205,19 +208,43 @@ class CoachPage(QWidget):
             point = checkpoint(row or {}, minute)
             if not point:
                 continue
-            ref = self.model["baseline"].get(str(minute))
-            comparison = f"    Медиана {ref['median']:g} за {ref['count']} игр" if ref else ""
-            cs = point.get("cs")
-            lines.append(f"{minute} мин    {cs if cs is not None else '—'} CS{comparison}    ·    На линии {signed(point['gold'])} зол.")
+            refs = self.model["benchmarks"].get(str(minute), {})
+            stats = []
+            for key, name in (("cs", "CS"), ("deaths", "Смертей"), ("vision", "Обзор"),
+                              ("wards", "Вардов поставлено"), ("cleared", "Снято")):
+                if point.get(key) is None:
+                    continue
+                ref = refs.get(key)
+                comparison = f" (медиана {ref['median']:g} за {ref['count']} игр)" if ref else ""
+                stats.append(f"{name} {point[key]:g}{comparison}")
+            if point.get("gold") is not None:
+                stats.append(f"На линии {signed(point['gold'])} зол.")
+            if stats:
+                lines.append(f"{minute} мин    " + "   ·   ".join(stats))
         self.bench.setText("\n".join(lines))
-        texts = [f"{obj['name']} в {clock(obj['sec'])}    ·    {clock(obj['start'])} – {clock(obj['end'])}    "
-                 f"Башен взято {obj['towers']}    ·    Изменение перевеса {signed(obj['change'])} зол."
-                 for obj in report.get("objects", [])]
+        texts = []
+        by_id = {r["id"]: r for r in self.rows}
+        self.examples.clear()
+        self.examples.addItem("Сравнить с другим матчем", "")
+        for obj in self.model.get("objectComparisons", []):
+            text = (f"{obj['name']} в {clock(obj['sec'])}   ·   {clock(obj['start'])} – {clock(obj['end'])}"
+                    f"    Башен взято {obj['towers']}   ·   Перевес {signed(obj['change'])} зол.")
+            if obj["examples"]:
+                text += (f"\nМедиана за {len(obj['examples'])} похожих игр   ·   "
+                         f"Башен взято {obj['medianTowers']:g}   ·   Перевес {obj['medianChange']:+g} зол.")
+            texts.append(text)
+            for other in obj["examples"]:
+                if self.examples.findData(other["id"]) < 0:
+                    self.examples.addItem(f"{title(by_id[other['id']])}   ·   {other['name']} в {clock(other['sec'])}"
+                                          f"   ·   {signed(other['change'])} зол.", other["id"])
         self.objects.setText("\n".join(texts))
+        self.examples.setVisible(self.examples.count() > 1)
         duels = self.model.get("matchup", [])
         known = [r for r in duels if r.get("gold") is not None]
+        deaths = [r["d14"] for r in duels if r.get("d14") is not None]
         self.lane.setText((f"Против {report.get('name')}    ·    Побед {sum(r['win'] for r in duels)} из {len(duels)}"
                            + (f"    ·    Впереди по золоту к 15 мин в {sum(r['gold']>0 for r in known)} из {len(known)}" if known else ""))
+                           + (f"    ·    Смертей до 14 мин {sum(deaths)} за {len(deaths)} игр" if deaths else "")
                           if duels else "")
         with QSignalBlocker(self.duels):
             self.duels.clear()
@@ -225,17 +252,24 @@ class CoachPage(QWidget):
             for duel in duels:
                 if duel["id"] != mid:
                     self.duels.addItem(title(next(r for r in self.rows if r["id"] == duel["id"]))
-                                       + f"   ·   15 мин   {signed(duel.get('diff'))} CS   {signed(duel.get('gold'))} зол.", duel["id"])
+                                       + f"   ·   15 мин   {signed(duel.get('diff'))} CS   {signed(duel.get('gold'))} зол."
+                                       + (f"   ·   Смертей до 14 мин {duel['d14']}" if duel.get("d14") is not None else ""),
+                                       duel["id"])
         self.duels.setVisible(self.duels.count() > 1)
         for item in (self.bench, self.objects, self.lane):
             item.setVisible(bool(item.text()))
         week = self.model.get("week")
-        message = "Нужно хотя бы по две игры на этой позиции в той же очереди за каждую из двух недель."
+        message = "Для сравнения нужны четыре игры на одной позиции в той же очереди."
         if week:
-            messages = [f"{group_name(group(row))}   ·   Игр за неделю {week['recent']}, за предыдущую {week['previous']}"]
+            period = (f"Игр за 7 дней {week['recent']}, за предыдущие 7 дней {week['previous']}"
+                      if week["mode"] == "weeks" else
+                      f"Мало игр за две недели. Сравниваем последние {week['recent']} с предыдущими {week['previous']}.")
+            messages = [f"{group_name(group(row))}   ·   {period}"]
             messages += [f"{c['name']}   {signed(c['change'])}" for c in week["changes"]]
             if week["measured"]:
-                messages.append(f"Две смерти и больше до 14-й минуты в {week['early']} из {week['measured']} игр.")
+                before = (f", ранее в {week['previousEarly']} из {week['previousMeasured']}"
+                          if week["previousMeasured"] else "")
+                messages.append(f"Две смерти и больше до 14-й минуты в {week['early']} из {week['measured']} игр{before}.")
             message = "\n".join(messages)
         self.week.setText(message)
         self.revisit.setVisible(bool(week and week.get("revisit")))

@@ -28,12 +28,12 @@ from desktop.update_service import apply_update, confirm_startup, last_update_er
 from overlays import OverlayControls
 from connection import connection_view
 from navigation import navigation_icon
-from desktop.live_overlays import LiveFeed
+from desktop.live_overlays import LiveFeed, overlay_context
 from journal_pages import JournalBanner, ProfileRail
 from desktop.champion_pages import ChampionJournal, TierList, ModeMenu
 from desktop.champion_stats import MODES
 from desktop.formula_host import FormulaHost
-from desktop.formulas import FormulasPage, DefenseSummary
+from desktop.formulas import FormulasPage
 
 
 PHASES = {
@@ -201,11 +201,6 @@ class Window(QWidget):
         hero_contents.addWidget(self.status)
         hero_contents.addStretch()
         layout.addWidget(self.hero)
-
-        self.defense_summary = DefenseSummary(self.formulas, compact=True)
-        self.formulas.summary = self.defense_summary
-        self.defense_summary.hide()
-        layout.addWidget(self.defense_summary)
 
         self.workspace = QWidget()
         menu = QVBoxLayout(self.workspace)
@@ -378,6 +373,7 @@ class Window(QWidget):
         self.automation = AutomationServer(self)
         self.auto_import.register(self.automation)
         self.coach.register(self.automation)
+        self.formulas_page.register(self.automation)
         QApplication.instance().focusChanged.connect(self.reveal_focused_control)
         for page, control in self.nav_buttons.items():
             self.automation.add(f"menu_{page}", HOME_PAGES[page], control, "button")
@@ -399,7 +395,9 @@ class Window(QWidget):
             ("draft_stats_tab", self.draft_screen.stats_tab), ("draft_build_tab", self.draft_screen.build_tab),
         ):
             self.automation.add(control, control_widget.text(), control_widget, "button")
+        self.automation.add("draft_duel", "Матч против этого чемпиона", self.draft_screen.duel, "choice")
         for (role, title), card in zip(ROLES.items(), self.draft_screen.cards["allies"]):
+            card.evidence_slot = role.lower()
             self.automation.add(f"draft_comments_{role.lower()}", f"Все комментарии · {title}",
                                 card.more_comments, "button")
         for side, title in (("allies", "союзник"), ("enemies", "соперник")):
@@ -478,26 +476,22 @@ class Window(QWidget):
             self.automation.start()
 
     def update_live_cards(self, contents):
-        context = self.companion.voice_context or {}
+        context = overlay_context(self.companion)
+        limited = context.get("limited", False)
         session = context.get("generation"), context.get("gameId")
-        playing = self.snapshot.get("phase") == "game"
+        playing = self.snapshot.get("phase") == "game" or (
+            limited and self.snapshot.get("queueId") == context.get("queue"))
         current = (playing and context.get("active") and self.live_feed.session == session
                    and monotonic() - context.get("observedAt", 0) < 4)
         data = dict(contents) if current else {}
-        self.formulas.observe(self.live_feed.raw_snapshot if current else None, active=playing,
-                              session=session, role=context.get("role", ""))
-        if current and self.assistant.session == session and self.assistant.text_message and monotonic() < self.assistant.text_until:
+        if current and not limited and self.assistant.session == session and self.assistant.text_message and monotonic() < self.assistant.text_until:
             if self.assistant.flag("assistant/enabled", False):
                 data["advice"] = {"title": "Подсказка", "lines": [self.assistant.text_message]}
-        data["build"] = self.match_build if current and self.live_feed.build_session == session else None
+        data["build"] = self.match_build if current and not limited and self.live_feed.build_session == session else None
         self.overlays.tools.observe(session if playing else None, self.snapshot.get("queueId"),
                                     self.live_feed.raw_snapshot if current else None, data, self.overlays.preferences_model,
                                     self.snapshot.get("comparisonPoints"))
-        if current and "advice" not in data and self.overlays.tools.available:
-            tools = self.overlays.tools
-            recent = next((item for item in tools.log if "к медиане" in item["text"] and 0 <= tools.now - item["sec"] < 8), None)
-            if recent:
-                data["advice"] = dict(title="Личная норма", lines=[recent["text"]])
+        self.overlays.purchase_status = self.live_feed.purchase_status
         self.overlays.update_match(playing, data)
 
     @staticmethod
@@ -833,6 +827,10 @@ class Window(QWidget):
         if active == self.draft_active:
             return
         self.draft_active = active
+        if not active:
+            self.draft_screen.duel.clear()
+            self.draft_screen.duel.hide()
+            self.draft_screen.roster = None
         (self.draft_import_slot if active else self.home_import_slot).addWidget(self.auto_import.bar)
         self.auto_import.bar.show()
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if active else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -894,7 +892,7 @@ class Window(QWidget):
 
     def set_draft_focus_order(self):
         screen = self.draft_screen
-        controls = [self.scroll, screen.stats_tab, screen.build_tab, *self.choice_widgets,
+        controls = [self.scroll, screen.stats_tab, screen.build_tab, screen.duel, *self.choice_widgets,
                     self.build_source_button, self.import_button, self.spell_button]
         for cards in screen.cards.values():
             for card in cards:
@@ -1370,6 +1368,7 @@ class Window(QWidget):
             self.import_timer.hide()
         home = self.is_home()
         self.update_champion_index()
+        self.formulas_page.setEnabled(home and phase in HOME_PHASES)
         self.set_home_active(home)
         self.preview_button.setEnabled(self.preview_job is None)
         if home:
@@ -1432,7 +1431,6 @@ class Window(QWidget):
             self.headline.setText(PHASES.get(phase, "Лобби подключено · ожидаем выбор чемпионов"))
             self.status.clear()
         self.hero.setVisible(not home and not drafting)
-        self.defense_summary.setVisible(phase == "game")
         self.game_header.setVisible(not home)
         self.status.setVisible(bool(self.status.text()))
         self.workspace.setVisible(home)
@@ -1576,7 +1574,6 @@ class Window(QWidget):
         self.updates_page.close()
         self.automation.close()
         self.live_feed.close()
-        self.formulas.close()
         self.overlays.close()
         self.executor.shutdown(wait=False, cancel_futures=True)
         self.preview_executor.shutdown(wait=False, cancel_futures=True)

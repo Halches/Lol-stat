@@ -76,6 +76,10 @@ def cover(painter, rect, pixmap, opacity):
     painter.setOpacity(1)
 
 
+def density(painter, opacity):
+    return min(255, round(opacity * getattr(painter.device(), "background_density", 1)))
+
+
 def draw_panel(painter, rect, theme):
     inside = rect.adjusted(.5, .5, -.5, -.5)
     if inside.isEmpty():
@@ -96,12 +100,14 @@ def draw_panel(painter, rect, theme):
     else:
         shape.addRoundedRect(inside, corner, corner)
     fill = QLinearGradient(inside.topLeft(), inside.bottomRight())
-    fill.setColorAt(0, alpha(theme.base, 224))
-    fill.setColorAt(1, alpha(palette.BG, 212))
+    fill.setColorAt(0, alpha(theme.base, density(painter, 224)))
+    fill.setColorAt(1, alpha(palette.BG, density(painter, 212)))
     painter.fillPath(shape, fill)
     painter.setClipPath(shape)
     for index, name in enumerate(theme.textures):
-        cover(painter, inside, texture(name), .28 if index == 0 else .18)
+        cover(painter, inside, texture(name), (.28 if index == 0 else .18) * density(painter, 210) / 210)
+    if getattr(painter.device(), "background_density", 1) > 1:
+        painter.fillPath(shape, alpha(palette.BG, round((painter.device().background_density - 1)*650)))
     painter.setClipping(False)
     rim = QLinearGradient(inside.topLeft(), inside.bottomRight())
     rim.setColorAt(0, alpha(theme.light, 245))
