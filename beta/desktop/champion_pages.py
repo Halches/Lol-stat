@@ -327,9 +327,16 @@ class TierList(QWidget):
         reply = self.network.get(request)
         self.pending[mode] = reply
         host = request.url().host().removeprefix("www.")
-        reply.redirected.connect(lambda url: reply.redirectAllowed() if (
-            url.scheme() == "https" and url.port(443) == 443 and not url.userInfo()
-            and url.host().removeprefix("www.") == host) else reply.abort())
+
+        def check_redirect(target):
+            url = reply.url().resolved(target)
+            if (url.isValid() and url.scheme() == "https" and url.port(443) == 443
+                    and not url.userInfo() and url.host().removeprefix("www.") == host):
+                reply.redirectAllowed.emit()
+            else:
+                reply.abort()
+
+        reply.redirected.connect(check_redirect)
         reply.setReadBufferSize(TIER_LIMIT + 1)
         reply.readyRead.connect(lambda: reply.abort() if reply.bytesAvailable() > TIER_LIMIT else None)
         reply.finished.connect(lambda: self.finish(mode))

@@ -7,7 +7,7 @@ import ssl
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -138,7 +138,10 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(response_limits.read_limited(BytesIO(b"1234"), 4), b"1234")
         with self.assertRaises(ValueError):
             response_limits.read_limited(BytesIO(b"12345"), 4)
-        for invalid in (b"NaN", b"1e10000", b"[" * 3000 + b"]" * 3000):
+        self.assertTrue(response_limits.parse_json(b"[" * 64 + b"0" + b"]" * 64))
+        self.assertEqual(response_limits.parse_json(b'{"test":"[[[["}'), {"test": "[[[["})
+        for invalid in (b"NaN", b"1e10000", b"[" * 3000 + b"]" * 3000, b"[" * 65 + b"]" * 65,
+                        b'{"x":' * 64 + b"[]" + b"}" * 64):
             with self.assertRaises(ValueError):
                 response_limits.parse_json(invalid)
         for source, fetch in ((worker, worker.get_json), (extra_builds, extra_builds.read_json)):
@@ -175,6 +178,24 @@ class SourceTests(unittest.TestCase):
             self.assertTrue(art.image(worker.DDRAGON + "/cdn/test.png").isNull())
             fetch.assert_not_called()
             request.assert_not_called()
+
+    def test_tier_redirect_requires_same_site_https_and_bounded_buffer(self):
+        from champion_pages import SOURCES, TIER_LIMIT, TierList
+        from PySide6.QtCore import QUrl
+        page = Mock(online=True, pending={})
+        page.mode.currentData.return_value = "ranked"
+        reply = page.network.get.return_value
+        reply.url.return_value = QUrl(SOURCES["ranked"][1])
+        TierList.fetch(page)
+        reply.setReadBufferSize.assert_called_once_with(TIER_LIMIT + 1)
+        check = reply.redirected.connect.call_args.args[0]
+        check(QUrl("/redirect"))
+        reply.redirectAllowed.emit.assert_called_once()
+        reply.abort.assert_not_called()
+        for target in ("http://lolalytics.com/", "https://example.invalid/", "https://lolalytics.com:8443/"):
+            check(QUrl(target))
+        reply.redirectAllowed.emit.assert_called_once()
+        self.assertEqual(reply.abort.call_count, 3)
 
     def test_cache_validates_each_download_before_replacement(self):
         with TemporaryDirectory() as directory, patch.object(quick_buy, "urlopen") as get, \

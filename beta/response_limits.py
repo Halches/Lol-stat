@@ -40,9 +40,22 @@ def _number(value):
 
 def parse_json(data):
     try:
-        return json.loads(data, parse_constant=_number, parse_float=_number)
+        result = json.loads(data, parse_constant=_number, parse_float=_number)
     except RecursionError:
         raise ValueError("Слишком глубокая вложенность JSON") from None
+    # Допустимая глубина декодера зависит от версии Python и размера стека.
+    # Ограничиваем число вложенных контейнеров независимо от этих настроек.
+    stack = [iter((result,))]
+    while stack:
+        for obj in stack[-1]:
+            if type(obj) in (dict, list):
+                if len(stack) > 64:
+                    raise ValueError("Слишком глубокая вложенность JSON")
+                stack.append(iter(obj.values() if type(obj) is dict else obj))
+                break
+        else:
+            stack.pop()
+    return result
 
 
 def public_host(url):
