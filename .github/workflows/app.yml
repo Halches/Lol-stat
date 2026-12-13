@@ -3,7 +3,7 @@ name: Сборка основной версии LoL Helper
 on:
   push:
     branches: [main]
-    paths: ['beta/desktop/**', 'beta/tests/**', 'beta/web/loadout.json', 'beta/RELEASE_NOTES.txt', 'beta/core.py', 'beta/lcu.py', 'beta/player_comments.py', 'beta/player_traits.py', 'beta/profile_ranks.py', 'beta/rank_labels.py', 'beta/rune_catalog.py', 'beta/tab_detect.py', '.github/workflows/app.yml']
+    paths: ['beta/desktop/**', 'beta/tests/**', 'beta/web/loadout.json', 'beta/RELEASE_NOTES.txt', 'beta/core.py', 'beta/lcu.py', 'beta/match_history.py', 'beta/player_comments.py', 'beta/player_traits.py', 'beta/profile_ranks.py', 'beta/rank_labels.py', 'beta/rune_catalog.py', 'beta/tab_detect.py', '.github/workflows/app.yml']
   workflow_dispatch:
 
 permissions:

@@ -1,11 +1,14 @@
 """Сравниваем только фактически измеренные показатели однородных матчей."""
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 import test_coach_import as base
 from desktop.coach_data import review, insights, matchup, comparison_points
-from desktop.draft_analysis import describe_profile, visible_ally
+from desktop.draft_analysis import DraftProfiles, describe_profile, visible_ally
+from desktop.worker import draft_roster
 from desktop.overlay_data import purchase_card
 from desktop.match_tools import MatchTools
 import overlay_samples
@@ -150,9 +153,64 @@ class DetailUITests(unittest.TestCase):
         w.snapshot["draft"] = dict(gameId=56, allies=[dict(role="TOP")])
         w.paint_snapshot()
         self.app.processEvents()
-        self.assertIsNone(w.draft_screen.cards["allies"][0].comment_popup)
+        card = w.draft_screen.cards["allies"][0]
+        self.assertIsNone(card.comment_popup)
+        for field in (card.player_name, card.player_stats, *card.comment_labels, card.more_comments):
+            self.assertEqual(field.text(), "")
+            self.assertEqual(field.toolTip(), "")
+        self.assertNotIn("profile", self.call("read", model="draft")["data"]["allies"][0])
         self.assertFalse(w.draft_screen.duel.isVisible())
         self.assertFalse(w.automation.dispatch(dict(method="select", control="draft_evidence_top_cs", value="EUW1_70"))["ok"])
+
+    def test_revoked_ally_during_refresh_removes_popup_and_all_api_evidence(self):
+        w = self.window
+        started, finish = Event(), Event()
+        def rank(puuid):
+            started.set()
+            self.assertTrue(finish.wait(8))
+            return {"tier": "GOLD", "div": "II", "lp": 33}
+        client = Mock(port=1, token="demo")
+        client.__copy__ = Mock(return_value=client)
+        client.history.return_value = history()
+        client.rank.side_effect = rank
+        ally = dict(cellId=1, assignedPosition="top", gameName="БылОткрыт", tagLine="EUW",
+                    puuid="ally-id", nameVisibilityType="VISIBLE", summonerInfo={"privacy": "PUBLIC"})
+        draft = dict(gameId=55, localPlayerCellId=0, myTeam=[ally])
+        profiles = DraftProfiles()
+        profiles.session = (1, "demo", 55, 0)
+        profiles.cache[visible_ally(ally)] = 1, ("БылОткрыт#EUW", history(), None)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            def refresh(now):
+                roster = draft_roster(draft, w.companion.catalog)
+                profiles.apply(roster, draft, client, executor, now, {})
+                w.snapshot = dict(phase="draft", locked=True, queueId=420, draftKey=["Sett", "TOP", 875, 55],
+                                  flowGeneration=1, draft=roster)
+                w.paint_snapshot()
+                self.app.processEvents()
+            try:
+                refresh(2)
+                job = profiles.pending[2]
+                self.assertTrue(started.wait(2))
+                self.call("click", control="draft_comments_top")
+                self.call("select", control="draft_evidence_top_cs", value="EUW1_70")
+                self.assertIn("БылОткрыт", str(self.call("read", model="draft")["data"]))
+                ally["summonerInfo"]["privacy"] = "PRIVATE"
+                refresh(3)
+                self.assertFalse(profiles.cache)
+                self.assertIsNone(w.draft_screen.cards["allies"][0].comment_popup)
+                self.assertNotIn("profile", self.call("read", model="draft")["data"]["allies"][0])
+            finally:
+                finish.set()
+            self.assertIsNone(job.result(timeout=2))
+            refresh(4)
+        client.history.assert_called_once_with("ally-id", n=20)
+        client.rank.assert_called_once_with("ally-id")
+        for output in (self.call("read", model="draft"), self.call("read", scope="draft"),
+                       self.call("describe", scope="draft"), self.call("state")):
+            for old in ("БылОткрыт", "EUW1_70", "draft_evidence_top_cs"):
+                self.assertNotIn(old, str(output))
+        self.assertFalse(w.automation.dispatch(dict(method="select", control="draft_evidence_top_cs",
+                                                    value="EUW1_70", allowHidden=True))["ok"])
 
     def test_exact_provider_in_painted_card_and_unknown_patch(self):
         game = SimpleNamespace(role="TOP", me=dict(c="Sett", items=[]), gold=300)

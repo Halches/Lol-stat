@@ -45,23 +45,45 @@ class ReliabilityTests(unittest.TestCase):
         shown = self.companion.visible_builds()['pick']
         return self.companion.export(list(self.companion.build_key), 'pick', spells_only, revision=shown['revision'])
 
-    def test_shop_priority_failure_reports_saved_items_without_exposing_internal_error(self):
+    def test_manual_and_automatic_items_share_verified_lcu_import(self):
+        adapter = LCU()
+        self.client.set_items.side_effect = adapter.set_items
+        personal = dict(uid='personal', title='Мой набор', sortrank=2147483647)
+        collection = {'itemSets': [personal]}
+        calls = []
+        def call(path, method='GET', body=None):
+            if path == '/lol-summoner/v1/current-summoner':
+                return {'summonerId': 7}
+            self.assertEqual(path, '/lol-item-sets/v1/item-sets/7/sets')
+            calls.append(method)
+            if method == 'PUT':
+                collection.update(copy.deepcopy(body))
+            return copy.deepcopy(collection)
+        adapter.call = call
+        self.assertTrue(self.export()['itemsSaved'])
+        self.assertEqual(calls, ['GET', 'PUT', 'GET'])
+        self.assertEqual(collection['itemSets'][0], personal)
+        self.assertNotIn('sortrank', collection['itemSets'][1])
+        self.assertNotIn('priority', collection['itemSets'][1])
+        self.client.set_runes.reset_mock()
+        shown = self.companion.visible_builds()['pick']
+        result = self.companion.export(list(self.companion.build_key), 'pick', selected_parts=['items'],
+                                       revision=shown['revision'])
+        self.assertTrue(result['itemsSaved'])
+        self.assertEqual(result['results'], ['Набор предметов добавлен'])
+        self.assertEqual(calls, ['GET', 'PUT', 'GET', 'GET'])
+        self.client.set_runes.assert_not_called()
+        self.client.set_spells.assert_not_called()
+
+    def test_failed_item_write_does_not_report_saved_items_or_expose_errors(self):
         self.client.set_items.return_value = False
-        self.client.items_saved = True
         self.client.last_error = 'внутренний путь и секретная информация'
 
         result = self.export()
 
-        self.assertIn('Набор предметов сохранён, но приоритет в магазине не применён. Повторите импорт.', result['results'])
-        self.assertNotIn(self.client.last_error, ' '.join(result['results']))
-
-    def test_failed_item_write_does_not_report_saved_items(self):
-        self.client.set_items.return_value = False
-        self.client.items_saved = False
-
-        result = self.export()
-
+        self.assertFalse(result['itemsSaved'])
         self.assertIn('Набор предметов не добавлен', result['results'])
+        self.assertNotIn(self.client.last_error, ' '.join(result['results']))
 
     def test_known_old_patch_blocks_every_client_write(self):
         self.build['patch'] = '16.22'

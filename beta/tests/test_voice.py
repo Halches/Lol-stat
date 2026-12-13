@@ -1,6 +1,7 @@
 """Voice integration checks: fixtures never pretend to be a live match."""
 from concurrent.futures import Future
 from copy import deepcopy
+from hashlib import sha256
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -13,7 +14,7 @@ from unittest.mock import Mock, patch
 # worker sets up shared classic modules for the desktop package.
 from desktop import worker
 from desktop.voice_audio import ClipPlayer, VoicePack
-from desktop.voice_catalog import PHRASES, TOPICS, setting_key
+from desktop.voice_catalog import MATCH_PHRASES, PHRASES, TOPICS, VOICES, setting_key
 from desktop.voice_rules import Catalog, VoiceRules, game_snapshot
 
 
@@ -87,20 +88,35 @@ class RulesTests(unittest.TestCase):
         self.assertIsNone(game.opp)
         self.assertEqual(self.rules.tick(raw, "", selected("ganks", "levels")), [])
 
-    def test_role_specific_ward_is_used_and_only_in_its_window(self):
-        for role, phrase in (("TOP", "ward_lane"), ("JUNGLE", "ward_jungle"), ("UTILITY", "ward_support")):
-            rules = VoiceRules(CATALOG)
-            self.assertEqual(rules.tick(snapshot(25, role=role), role, selected("early_ward")), [phrase])
-            self.assertEqual(rules.tick(snapshot(26, role=role), role, selected("early_ward")), [])
-        self.assertEqual(self.rules.tick(snapshot(100), "TOP", selected("early_ward")), [])
+    def test_level_advantage_never_emits_a_signal_including_six_with_item_topic_on(self):
+        for first in ("ours", "theirs"):
+            with self.subTest(first=first):
+                rules = VoiceRules(CATALOG)
+                for t, level in enumerate((1, 2, 3, 6, 11, 16), 90):
+                    raw = snapshot(t, level=level if first == "ours" else 1,
+                                   enemy_level=level if first == "theirs" else 1)
+                    self.assertEqual(rules.tick(raw, "TOP", lambda *_: True), [])
+                self.assertFalse(rules.engine.fired)
 
-    def test_level_advantage_uses_confirmed_opponent(self):
-        on = selected("levels")
-        self.rules.tick(snapshot(90), "TOP", on)
-        self.assertEqual(self.rules.tick(snapshot(91, level=2), "TOP", on), ["level_2"])
-        self.rules.tick(snapshot(92, level=2, enemy_level=2), "TOP", on)
-        self.assertEqual(self.rules.tick(snapshot(93, level=2, enemy_level=3), "TOP", on), ["enemy_level_3"])
-        self.assertNotIn("level_2", self.rules.valid_phrases)
+    def test_events_after_purchases_or_kills_do_not_infer_a_tactical_action(self):
+        for role in ("TOP", "JUNGLE", "UTILITY"):
+            with self.subTest(role=role):
+                rules = VoiceRules(CATALOG)
+                on = lambda *_: True
+                for t in (4, 25, 32, 130, 150, 180, 205):
+                    self.assertEqual(rules.tick(snapshot(t, role=role), role, on), [])
+                self.assertEqual(rules.tick(snapshot(240, role=role), role, on), ["dragon_60"])
+                expected = [] if role == "UTILITY" else ["cs"]
+                self.assertEqual(rules.tick(snapshot(301, role=role, gold=1500), role, on), expected)
+                raw = snapshot(302, role=role, items=(3340, 3867), gold=400)
+                raw["events"]["Events"] = [
+                    dict(EventName="ChampionKill", EventTime=302, KillerName="Jungler#EUW", VictimName="Player#EUW"),
+                    *[dict(EventName="ChampionKill", EventTime=302, KillerName="Player#EUW", VictimName="Enemy#EUW")
+                      for _ in range(3)],
+                ]
+                self.assertEqual(rules.tick(raw, role, on), [])
+                self.assertEqual(rules.tick(snapshot(1170, role=role), role, on), ["baron_30"])
+                self.assertEqual([hint.phrase for _, hint in rules.engine.fired], ["dragon_60", "baron_30"])
 
     def test_spent_skill_points_are_silent_and_no_backlog_on_late_connection(self):
         on = selected("skills")
@@ -110,11 +126,32 @@ class RulesTests(unittest.TestCase):
         self.assertEqual(self.rules.tick(raw, "TOP", on), ["skills"])
         self.assertEqual(self.rules.tick(raw, "TOP", on), [])
 
-    def test_three_gank_windows_do_not_repeat_the_same_phrase_immediately(self):
-        on = selected("ganks")
-        self.assertEqual(self.rules.tick(snapshot(130), "TOP", on), ["gank"])
-        self.assertEqual(self.rules.tick(snapshot(150), "TOP", on), [])
-        self.assertEqual(self.rules.tick(snapshot(180), "TOP", on), ["gank"])
+    def test_free_point_requires_confirmed_levels_and_an_enabled_topic(self):
+        for incomplete in (None, [], {"Q": {"abilityLevel": 0}}, {"W": "некорректно"}):
+            raw = snapshot(301, level=2)
+            raw["activePlayer"]["abilities"] = incomplete
+            self.assertEqual(self.rules.tick(raw, "TOP", selected("skills")), [])
+            self.assertNotIn("skills", self.rules.valid_phrases)
+        raw = snapshot(302, level=3)
+        raw["activePlayer"]["abilities"]["Q"]["abilityLevel"] = 2
+        self.assertEqual(self.rules.tick(raw, "TOP", selected("skills")), ["skills"])
+        self.assertEqual(self.rules.valid_phrases, {"skills"})
+        self.assertEqual(self.rules.tick(raw, "TOP", selected()), [])
+        self.assertFalse(self.rules.valid_phrases)
+
+    def test_own_and_enemy_item_and_two_early_deaths_remain_neutral(self):
+        on = selected("early_deaths", "enemy_item", "powerspike")
+        raw = snapshot(302, items=(3000,))
+        raw["allPlayers"][1]["items"] = [{"itemID": 3000}]
+        raw["events"]["Events"] = [dict(EventName="ChampionKill", EventTime=t, VictimName="Player#EUW")
+                                   for t in (60, 220)]
+        self.rules.tick(snapshot(301), "TOP", on)
+        self.assertCountEqual(self.rules.tick(raw, "TOP", on), ["early_deaths", "enemy_item", "item"])
+        self.assertEqual(self.rules.tick(raw, "TOP", on), [])
+        changed = VoiceRules(CATALOG)
+        changed.tick(snapshot(301), "TOP", on)
+        raw["allPlayers"][1]["riotId"] = "Other#EUW"
+        self.assertNotIn("enemy_item", changed.tick(raw, "TOP", on))
 
     def test_objective_leads_and_no_late_misleading_recording(self):
         on = selected("objectives")
@@ -125,15 +162,28 @@ class RulesTests(unittest.TestCase):
         normal_polling = VoiceRules(CATALOG)
         self.assertEqual(normal_polling.tick(snapshot(240.9), "TOP", on), ["dragon_60"])
 
+    def test_all_objective_recordings_match_their_event_and_clock(self):
+        on = selected("objectives")
+        for key, time in (("dragon", 300), ("grubs", 480), ("herald", 900), ("baron", 1200), ("elder", 1990)):
+            with self.subTest(objective=key):
+                rules = VoiceRules(CATALOG)
+                for lead in (60, 30):
+                    raw = snapshot(time - lead)
+                    if key == "elder":
+                        raw["events"]["Events"] = [
+                            dict(EventName="DragonKill", EventTime=1630, DragonType="Elder")]
+                    self.assertEqual(rules.tick(raw, "TOP", on), [f"{key}_{lead}"])
+                    self.assertEqual(rules.tick(raw, "TOP", on), [])
+
     def test_inhibitor_reminder_accepts_normal_polling_delay(self):
         raw = snapshot(840.7)
         raw["events"]["Events"] = [{"EventName": "InhibKilled", "EventTime": 600, "EventID": 1}]
         self.assertEqual(self.rules.tick(raw, "TOP", selected("inhib")), ["inhib"])
 
     def test_new_match_clock_clears_one_shot_and_cooldown(self):
-        on = selected("hoard", "early_ward")
+        on = selected("hoard", "cannon")
         self.assertEqual(self.rules.tick(snapshot(gold=2500), "TOP", on), ["hoard"])
-        self.assertEqual(self.rules.tick(snapshot(25), "TOP", on), ["ward_lane"])
+        self.assertEqual(self.rules.tick(snapshot(87), "TOP", on), ["cannon"])
         self.assertTrue(self.rules.reset_detected)
 
     def test_raw_and_compact_item_catalogs_both_detect_completed_item(self):
@@ -213,6 +263,35 @@ class PlaybackTests(unittest.TestCase):
             Path(folder, "manifest.json").write_text("bad json")
             self.assertEqual(VoicePack(folder).voices, {})
 
+    def test_pack_has_only_current_recordings_for_all_five_voices(self):
+        pack = VoicePack()
+        self.assertEqual(set(pack.voices), set(VOICES))
+        self.assertEqual(len(pack.voices), 5)
+        self.assertEqual(MATCH_PHRASES, PHRASES.keys() - {"sample"})
+        for voice in VOICES:
+            self.assertEqual(set(pack.manifest["voices"][voice]), set(PHRASES))
+            for phrase in PHRASES:
+                self.assertIsNotNone(pack.clip(voice, phrase), (voice, phrase))
+            self.assertIsNone(pack.clip(voice, "gank"))
+
+    def test_stale_text_and_swapped_recording_of_same_size_are_rejected(self):
+        with TemporaryDirectory() as temp:
+            root = Path(temp)
+            path = root / "svetlana" / "hoard.mp3"
+            path.parent.mkdir()
+            path.write_bytes(b"A" * 1800)
+            entry = dict(textHash=sha256("Старая запись".encode()).hexdigest(), bytes=1800,
+                         sha256=sha256(path.read_bytes()).hexdigest())
+            manifest = dict(voices=dict(svetlana=dict(hoard=entry, gank=entry)))
+            (root / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
+            pack = VoicePack(root)
+            self.assertIsNone(pack.clip("svetlana", "hoard"))
+            self.assertIsNone(pack.clip("svetlana", "gank"))
+            pack.manifest["voices"]["svetlana"]["hoard"]["textHash"] = sha256(PHRASES["hoard"].encode()).hexdigest()
+            self.assertEqual(pack.clip("svetlana", "hoard"), path)
+            path.write_bytes(b"B" * 1800)
+            self.assertIsNone(pack.clip("svetlana", "hoard"))
+
     def test_every_topic_has_an_actual_finite_phrase(self):
         for topic in TOPICS:
             self.assertTrue(topic.phrases)
@@ -250,6 +329,53 @@ class ControllerTests(unittest.TestCase):
         self.assistant.job[1].set_result(raw)
         self.assistant.poll()
 
+    def test_legacy_flags_or_preview_cannot_restore_retired_signals_in_any_channel(self):
+        retired = {"jungler_early", "jungler_farm", "jungler_normal", "trinket", "ward_lane", "ward_support",
+                   "ward_jungle", "crab", "gank", "jg_seen", "level_2", "level_3", "level_6",
+                   "enemy_level_2", "enemy_level_3", "enemy_level_6", "control", "lens", "tp",
+                   "baron_jungle", "fight_won"}
+        self.assertFalse(retired & PHRASES.keys())
+        settings = self.assistant.settings
+        for key in retired | {"hoard"}:
+            settings.setValue(f"assistant/phrases/{key}", True)
+            for channel in ("voice", "sound", "text"):
+                settings.setValue(f"assistant/phrase_output/{key}/{channel}", True)
+        for topic in ("ganks", "levels", "jungler", "early_ward", "jg_seen"):
+            settings.setValue(setting_key(topic, "TOP"), True)
+        self.enter()
+        with patch("desktop.voice_assistant.QApplication.beep") as beep:
+            for phrase in retired:
+                self.assistant.deliver_phrase(phrase)
+                self.assistant.preview(phrase)
+            for t, level in ((25, 1), (130, 2), (150, 3), (180, 6)):
+                self.deliver(snapshot(t, level=level))
+                self.assistant.after = 0
+                self.assistant.poll()
+            beep.assert_not_called()
+            self.player.submit.assert_not_called()
+            self.assertFalse(self.assistant.text_message)
+            self.assertEqual(self.assistant.last_phrase, "Подсказок ещё не было")
+            self.deliver(snapshot(302, gold=2100))
+            beep.assert_called_once()
+            self.player.submit.assert_called_once()
+            self.assertEqual(self.player.submit.call_args.args[1], "hoard")
+            self.assertEqual(self.assistant.text_message, "Две тысячи золота или больше.")
+            self.assertEqual(self.assistant.last_phrase, self.assistant.text_message)
+
+    def test_each_current_phrase_reaches_its_own_text_tone_and_recording(self):
+        self.assistant.pack = VoicePack()
+        for phrase in MATCH_PHRASES:
+            with self.subTest(phrase=phrase), patch("desktop.voice_assistant.QApplication.beep") as beep:
+                for channel in ("voice", "sound", "text"):
+                    self.assistant.settings.setValue(f"assistant/phrase_output/{phrase}/{channel}", True)
+                self.player.reset_mock()
+                self.assistant.deliver_phrase(phrase)
+                beep.assert_called_once()
+                self.player.submit.assert_called_once()
+                path, key, volume = self.player.submit.call_args.args
+                self.assertEqual((path.stem, key, volume), (phrase, phrase, 70))
+                self.assertEqual(self.assistant.text_message, PHRASES[phrase])
+
     def test_late_live_response_cannot_speak_in_a_different_match(self):
         self.enter(1)
         old = self.assistant.job[1]
@@ -279,8 +405,8 @@ class ControllerTests(unittest.TestCase):
         self.player.stop.assert_called()
 
     def test_settings_for_each_lane_and_common_are_independent(self):
-        topic = next(t for t in TOPICS if t.key == "ganks")
-        self.assistant.configure(setting_key("ganks", "TOP"), False)
+        topic = next(t for t in TOPICS if t.key == "enemy_item")
+        self.assistant.configure(setting_key("enemy_item", "TOP"), False)
         self.assertFalse(self.assistant.enabled(topic, "TOP"))
         self.assertTrue(self.assistant.enabled(topic, "MIDDLE"))
         self.assertFalse(self.assistant.enabled(topic, "JUNGLE"))

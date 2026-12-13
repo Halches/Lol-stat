@@ -38,7 +38,10 @@ def objective_alert(game, advance, duration):
 
 def role_metrics(game, practice):
     me = game.me
-    result = {}
+    own = next((raw.get("scores") or {} for raw, player in zip(game.raw["allPlayers"], game.players)
+                if player is me), {})
+    result = {"scoreKnown": all(type(own.get(key)) is int and own[key] >= 0
+                                for key in ("kills", "deaths", "assists"))}
     if me["ward_known"] and valid_number(me["ward"]) and me["ward"] >= 0:
         result["vision"] = round(me["ward"], 1)
     allies = [p.get("scores") or {} for p in game.raw["allPlayers"] if p["team"] == game.my_team]
@@ -47,7 +50,6 @@ def role_metrics(game, practice):
             and all(type(s.get("kills")) is int and s["kills"] >= 0 for s in allies)
             and type(me["a"]) is int and me["a"] >= 0):
         kills = sum(s["kills"] for s in allies)
-        own = next(p["scores"] for p, parsed in zip(game.raw["allPlayers"], game.players) if parsed is me)
         if kills and "assists" in own and me["k"] + me["a"] <= kills:
             result["participation"] = round(100 * (me["k"] + me["a"]) / kills)
     return result

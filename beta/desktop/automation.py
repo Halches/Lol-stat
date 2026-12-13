@@ -233,6 +233,9 @@ class AutomationServer(QObject):
     def read_model(self, request):
         name = request.get("model")
         profile = self.window.snapshot.get("homeProfile") or {}
+        if name in ("profile", "history", "summary", "champions"):
+            from match_history import journal_profile
+            profile = journal_profile(profile)
         if name == "connection":
             if __package__:
                 from .connection import connection_view

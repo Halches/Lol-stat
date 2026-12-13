@@ -22,6 +22,7 @@ if not getattr(sys, "frozen", False):
 import core
 import lcu
 import rune_catalog
+from match_history import journal_profile
 from desktop.task_queue import QueueExecutor
 from desktop.coach_data import comparison_points, eligible, load_review, matchup
 from desktop.rune_guard import account_id
@@ -592,7 +593,7 @@ class Companion:
             if known:
                 profile = dict(profile, matches=[dict(row, review=known[row["id"]]) if row["id"] in known else row
                                                  for row in profile["matches"]])
-        self.home_profile = profile
+        profile = journal_profile(profile)
         self.profile_cached = False
         self.home_profile = dict(profile,savedAt=int(time.time()))
         if self.profile_memory:
@@ -729,10 +730,20 @@ class Companion:
         self.riot_state = 'idle'
 
     def paused_draft(self, now, draft_id=None):
+        self.draft_profiles.clear()
         if (self.lcu.port and self.status.get("phase") in DRAFT_PHASES and now - self.draft_seen <= 5
                 and (self.build_patch is None or self.build_patch == self.catalog.get("patch"))
                 and (not draft_id or draft_id == self.role_draft_id)):
-            return dict(self.status, locked=False, draftInterrupted=True)
+            paused = dict(self.status, locked=False, draftInterrupted=True)
+            roster = paused.get("draft")
+            if roster:
+                # При потере данных драфта открытость союзников больше не подтверждена.
+                allies = [dict(card) for card in roster.get("allies", [])]
+                for card in allies:
+                    if not card.get("local"):
+                        card.pop("profile", None)
+                paused["draft"] = dict(roster, allies=allies)
+            return paused
         return None
 
     def finish_build(self, now):
@@ -906,7 +917,8 @@ class Companion:
             self.clear_build()
             self.build_key, self.retry_at = key, 0
             self.build_patch = self.catalog["patch"]
-        self.build_roster = roster
+        # В матч переходят только видимые пики противников и свои ориентиры.
+        self.build_roster = {"enemies": roster["enemies"], "comparisonPoints": roster.get("comparisonPoints", {})}
         self.finish_build(now)
         if locked and not self.build_locked:
             if self.build_job and self.build_job[1].cancel():
@@ -1108,14 +1120,8 @@ class Companion:
             items = self.lcu.set_items(None, key[2], build["sets"], None, 11, draft_session=confirmed_draft)
         except SOURCE_ERRORS:
             items = False
-        if items:
-            results.append("Набор предметов добавлен")
-        elif getattr(self.lcu, 'items_saved', False) is True:
-            results.append("Набор предметов сохранён, но приоритет в магазине не применён. Повторите импорт.")
-        else:
-            results.append("Набор предметов не добавлен")
-        return {"results": results, "compatibility": compatibility, "itemsSaved": bool(items) or
-                getattr(self.lcu, "items_saved", False) is True}
+        results.append("Набор предметов добавлен" if items else "Набор предметов не добавлен")
+        return {"results": results, "compatibility": compatibility, "itemsSaved": bool(items)}
 
 
 def build_revision(build):

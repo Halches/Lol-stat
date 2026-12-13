@@ -405,18 +405,28 @@ class ChampionCard(QWidget):
                 detail = stats
             self.player_stats.setText(stats)
             self.player_stats.setToolTip(detail)
+        else:
+            for field in (self.player_name, self.player_stats):
+                field.setText("")
+                field.setToolTip("")
         for index, comment in enumerate(self.comment_labels):
             comment.setVisible(index < len(tags))
             if index < len(tags):
                 tag = tags[index]
                 set_tag(comment, tag["label"], tag["tone"], tag["detail"])
                 comment.setMaximumWidth(comment.fontMetrics().horizontalAdvance(tag["label"]) + 2)
+            else:
+                comment.setText("")
+                comment.setToolTip("")
         extra = len(tags) - len(self.comment_labels)
         available = extra > 0 or any(tag.get("matches") for tag in tags)
         self.more_comments.setVisible(available)
         if available:
             self.more_comments.setText(f"+{extra}" if extra > 0 else "⋯")
             self.more_comments.setToolTip(f"Показать все комментарии ({len(tags)})")
+        else:
+            self.more_comments.setText("")
+            self.more_comments.setToolTip("")
 
     def show_comment_popup(self):
         tags = (self.data.get("profile") or {}).get("tags") or []

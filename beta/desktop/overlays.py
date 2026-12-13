@@ -18,7 +18,7 @@ if __package__:
 else:
     import native
 from overlay_samples import SampleCard, ScoreboardDecoration, metric_rows
-from desktop.overlay_geometry import free_side, regions, near_map
+from desktop.overlay_geometry import free_side, regions, near_map, nearest_gap
 from desktop.overlay_status import diagnostics, LIMITED
 from overlay_tab import TabFrameFinder
 from overlay_preferences import OverlayPreferences
@@ -374,6 +374,7 @@ class OverlayControls(QObject):
         self.match_contents = {}
         self.artwork = artwork
         self.tab_portraits = {}
+        self.tempo_placement = None
         self.tab_status = {"state": "hidden"}
         self.theme_id = settings.value("overlays/theme", DEFAULT_THEME, type=str)
         if self.theme_id not in THEMES:
@@ -625,7 +626,14 @@ class OverlayControls(QObject):
                 panel = widget.frame if key == "build" else widget
                 panel.background_density = readability["background"]/100
                 panel.font_factor = readability["font"]/100
-                if widget is not game:
+                if key == "metrics":
+                    widget.demo_role = self.preferences_model.active
+                    prefs = self.preferences_model
+                    view = prefs.tempo_view(widget is not game and prefs.tempo_sample.isChecked())
+                    widget.set_tempo_view(view)
+                    if widget is not game:
+                        widget.set_compact(view == "strip" and prefs.compact.isChecked())
+                elif widget is not game:
                     widget.demo_role = self.preferences_model.active
                 panel.update()
             if key in self.cards:
@@ -730,7 +738,14 @@ class OverlayControls(QObject):
     def details_state(self):
         visual = (self.cards["metrics"].content or {}).get("visual", {})
         rows = (metric_rows(visual, self.cards["metrics"].card.compact) if "csMinute" in visual else [])
+        surface = self.cards["metrics"]
+        # Сохранённое содержимое виджета может относиться к прошлому матчу.
+        tempo = surface.card.tempo() if surface.content is not None else None
+        if tempo and visual:
+            rows = [(r["label"], r["value"], r["delta"]) for r in tempo["rows"]]
         return dict(status=self.diagnosis, diagnostics=self.diagnostics, placement=self.placement,
+                    tempoExample=self.samples["metrics"].tempo(),
+                    tempo=tempo, tempoPlacement=self.tempo_placement,
                     metrics=[dict(label=label, value=value, delta=delta) for label,value,delta in rows],
                     notice=self.notice, pending=list(self.tools.pending), log=list(self.tools.log), guide=self.tools.guide, exercise=self.tools.plan,
                     pinned=self.pinned, visible=self.detail.isVisible(), card=self.detail_content if self.detail.isVisible() else None)
@@ -861,6 +876,36 @@ class OverlayControls(QObject):
             dict(title=advice["title"], lines=[advice["text"]], single=True)
             if self.notice and self.notice["kind"] == "advice" else None)
 
+    def present_tempo(self, area, bounds, tab, config):
+        card = self.cards["metrics"]
+        # Рамка Tab задана в окне игры, координаты панелей — на видимой части монитора.
+        ox, oy = bounds["x"] - area.x(), bounds["y"] - area.y()
+        zones = regions(bounds["width"], bounds["height"], config, self.preferences_model.frame)
+        blocked = [zones["Карта"].translated(ox, oy)]
+        if tab:
+            blocked.append(zones["Tab"].translated(ox, oy))
+        for widget in (*self.cards.values(), self.scoreboard, self.drawer, self.preview_indicator):
+            if widget is not card and widget.isVisible():
+                x, y, w, h = native.geometry(widget)
+                blocked.append(QRectF(x-area.x(), y-area.y(), w, h))
+        preferred = card.position or card.default_position
+        for _ in range(2):
+            ratio = card.devicePixelRatioF() if native.IS_WIN else 1
+            size = card.sizeHint()
+            pos = nearest_gap(area.width(), area.height(), round(size.width()*ratio),
+                              round(size.height()*ratio), preferred, blocked)
+            if pos is None:
+                break
+            card.present(area, pos)
+            if native.IS_WIN and ratio != card.devicePixelRatioF():
+                continue
+            if card.isVisible():
+                self.tempo_placement = dict(position=pos, moved=pos != preferred)
+                return
+            break
+        card.hide()
+        self.tempo_placement = dict(reason="no_space")
+
     def sync(self):
         bounds = foreground_game() if self.timer.isActive() else None
         area = native.overlay_area(bounds) if bounds else None
@@ -872,7 +917,7 @@ class OverlayControls(QObject):
                 QToolTip.hideText()
             self.editing = editing
             self.timer.setInterval(25 if editing else 75)
-        tab_key_down = native.scoreboard_key()
+        tab_key_down = has_area and native.scoreboard_key()
         prefs = self.preferences_model
         detail = self.requested_details(has_area, tab_key_down)
         if has_area and prefs.game_size != (area.width(), area.height()):
@@ -887,17 +932,25 @@ class OverlayControls(QObject):
             self.choose_notice(detail)
             if not has_area:
                 self.notice = None
-        merged = self.detail_kind == "summary" and detail is not None
+        merged = self.detail_kind == "summary" and detail is not None and has_area
+        tempo_view = prefs.tempo_view(tab_key_down)
+        self.tempo_placement = None
+        show_tempo = False
+        self.cards["metrics"].card.set_tempo_view(tempo_view)
         for key, card in self.cards.items():
             visible = has_area and (self.match_active or self.previewing) and card.content is not None and self.desktop[key].isChecked()
             if key in ("metrics", "purchase"):
-                card.card.set_compact(prefs.compact.isChecked() and not tab_key_down)
+                compact = prefs.compact.isChecked() and not tab_key_down
+                card.card.set_compact(compact and (key != "metrics" or tempo_view != "table"))
             if merged and key in ("metrics", "lane", "purchase"):
                 visible = False
             if key == "objectives" and visible and not self.previewing:
                 if prefs.alert_only.isEnabled() and prefs.alert_only.isChecked() and not tab_key_down:
                     visible = bool(card.content.get("visual", {}).get("alert"))
             card.set_editing(editing and visible)
+            if visible and key == "metrics" and tempo_view != "classic" and not editing:
+                show_tempo = True
+                continue
             if visible:
                 was_visible = card.isVisible()
                 if key == "objectives" and prefs.safe_mode.isChecked() and not self.previewing:
@@ -974,12 +1027,17 @@ class OverlayControls(QObject):
                 self.drawer.raise_()
         else:
             self.drawer.hide()
+        if show_tempo:
+            self.present_tempo(area, bounds, tab_key_down, config)
         self.show_details(area, detail, tab_key_down, config)
         if merged and not self.detail.isVisible():
-            for key in ("metrics", "lane", "purchase"):
+            for key in ("lane", "purchase", "metrics"):
                 card = self.cards[key]
                 if card.content is not None and self.desktop[key].isChecked():
-                    card.present_card(area)
+                    if key == "metrics" and tempo_view != "classic":
+                        self.present_tempo(area, bounds, tab_key_down, config)
+                    else:
+                        card.present_card(area)
         self.diagnostics, status = diagnostics(self, has_area)
         if status != self.diagnosis:
             self.diagnosis = status

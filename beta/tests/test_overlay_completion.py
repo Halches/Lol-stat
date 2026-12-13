@@ -64,7 +64,10 @@ class CardsTests(unittest.TestCase):
                 version="16.24.1",
                 data={
                     key: dict(
-                        name=key, id=key, spells=[spell] * 4, enemytips=["Общий совет"], allytips=["Свой совет"]
+                        name=key, id=key, spells=[spell] * 4,
+                        stats=dict(attackrange=125 if key == "Sett" else 175,
+                                   movespeed=340 if key == "Sett" else 335),
+                        enemytips=["Отойди"], allytips=["Дави"]
                     )
                 },
             )
@@ -72,15 +75,20 @@ class CardsTests(unittest.TestCase):
         with patch("desktop.match_tools.get_json", side_effect=[page("Darius"), page("Sett")]):
             result = reference("16.24.1", "Darius", "Sett")
             self.assertEqual(result["matchup"]["count"], 2)
-            self.assertIn("Сетт", result["lines"][-2])
+            self.assertEqual(result["title"], "Sett · Darius")
+            self.assertEqual(result["lines"][8:], ["Дальность атаки · 125 против 175",
+                                                  "Базовая скорость · 340 против 335"])
         with patch(
             "desktop.match_tools.get_json", side_effect=[page("Darius"), dict(page("Sett"), version="16.23.1")]
         ):
             result = reference("16.24.1", "Darius", "Sett")
             self.assertIsNone(result["matchup"])
-            self.assertEqual(result["lines"][-1], "Общий совет")
+            self.assertEqual(len(result["lines"]), 8)
+            self.assertNotIn("Отойди", result["lines"])
         with patch("desktop.match_tools.get_json", return_value=page("Sett")) as request:
-            self.assertEqual(reference("16.24.1", "Sett", "Sett")["lines"][-1], "Свой совет")
+            result = reference("16.24.1", "Sett", "Sett")
+            self.assertEqual(len(result["lines"]), 8)
+            self.assertNotIn("Дави", result["lines"])
             self.assertIsNone(reference("16.24.1", "../Darius"))
             request.assert_called_once()
 
@@ -182,25 +190,40 @@ class WindowTests(unittest.TestCase):
         return self.read()
 
     def test_single_notice_priority_expiry_history_and_new_game(self):
-        m = self.tick(247, "Проверьте обзор")
+        m = self.tick(247, voice.PHRASES["skills"])
         self.assertEqual(m["tools"]["notice"]["kind"], "objectives")
         self.assertFalse(m["visible"]["advice"])
         self.call("set", control="overlay_objectives", value=False)
         self.assertTrue(self.read()["visible"]["advice"])
         self.call("set", control="overlay_objectives", value=True)
-        self.tick(248, "Проверьте обзор")
+        self.tick(248, voice.PHRASES["skills"])
         self.call("match_panel", action="history")
         m = self.read()
         self.assertFalse(m["visible"]["advice"] or m["visible"]["objectives"])
         self.assertEqual(len(m["tools"]["card"]["lines"]), 2)
         self.call("match_panel", action="hide")
-        m = self.tick(250, "Проверьте обзор")
+        m = self.tick(250, voice.PHRASES["skills"])
         self.assertTrue(m["visible"]["advice"])
         self.assertTrue(self.ctrl.cards["advice"].content["single"])
         self.assertIsNone(self.tick(256)["tools"]["notice"])
-        m = self.tick(600, "В магазин")
+        m = self.tick(600, voice.PHRASES["hoard"])
         self.assertEqual(m["tools"]["notice"]["title"], "Личная норма")
         self.assertFalse(self.tick(5, game=2)["tools"]["log"])
+
+    def test_retired_text_cannot_reach_pending_notifications_or_history(self):
+        for t, stale in enumerate(("Купи тотем.", "Возможен ганк, проверь миникарту и обзор.",
+                                   "У оппонента второй уровень, отойди.", "Собран предмет, пик силы."), 300):
+            m = self.tick(t, stale)
+            self.assertFalse(m["tools"]["pending"])
+            self.assertFalse(m["tools"]["log"])
+            self.assertIsNone(m["tools"]["notice"])
+        self.call("match_panel", action="history")
+        self.assertEqual(self.read()["tools"]["card"]["lines"], ["Пока нет событий"])
+        self.call("match_panel", action="hide")
+        m = self.tick(304, voice.PHRASES["item"])
+        self.assertEqual(m["tools"]["notice"]["text"], "Собран предмет.")
+        self.call("match_panel", action="history")
+        self.assertEqual(self.read()["tools"]["card"]["lines"], ["5:04  Собран предмет."])
 
     def test_preset_remembers_manual_profile_and_keeps_other_values(self):
         self.rejected("click", control="overlay_role_preset")
@@ -331,6 +354,35 @@ class WindowTests(unittest.TestCase):
         self.call("set", control="overlay_alert_only", value=True)
         self.assertFalse(self.tick(130)["visible"]["objectives"])
         self.assertTrue(self.tick(240)["visible"]["objectives"])
+
+    def test_guide_api_displays_only_current_patch_stats_and_spells(self):
+        def page(key, name, stats):
+            spells = [dict(name=f"Умение {letter}", description="Описание", cooldownBurn="8")
+                      for letter in "QWER"]
+            return dict(version="16.24.1", data={key: dict(name=name, id=key, spells=spells, stats=stats,
+                                                           enemytips=["Отойди"], allytips=["Дави"])})
+
+        def immediate(task, *args):
+            future = Future()
+            future.set_result(task(*args))
+            return future
+
+        enemy = page("Darius", "Дариус", dict(attackrange=175, hp=620))
+        mine = page("Sett", "Сетт", dict(attackrange=125, hp=670))
+        self.call("select", control="overlay_guide_key", value=119)
+        with (patch.dict(voice.CATALOG, patch="16.24.1"),
+              patch("desktop.match_tools.get_json", side_effect=[enemy, mine]) as fetch,
+              patch.object(self.ctrl.tools.executor, "submit", side_effect=immediate)):
+            self.tick(100)
+            self.tick(101)
+            self.assertEqual(fetch.call_count, 2)
+        self.call("match_panel", action="guide")
+        model = self.read()["tools"]
+        self.assertEqual(model["guide"]["matchup"], dict(me="Sett", enemy="Darius", count=2))
+        self.assertEqual(model["card"]["title"], "Сетт · Дариус")
+        self.assertEqual(model["card"]["lines"][8:],
+                         ["Дальность атаки · 125 против 175", "Здоровье, ур. 1 · 670 против 620"])
+        self.assertTrue(self.ctrl.detail.isVisible())
 
     def test_guide_avoids_scoreboard_and_reports_no_space(self):
         self.tick(30)

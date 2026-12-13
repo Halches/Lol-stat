@@ -29,7 +29,8 @@ class LayoutPreview(QWidget):
         selected = prefs.target.currentData()
         current = prefs.owner.samples.get(selected)
         key = (selected, prefs.owner.theme_id, prefs.appearance(selected)["scale"], prefs.owner.objective_phase,
-               prefs.readability(selected), prefs.active, prefs.safe_mode.isChecked())
+               prefs.readability(selected), prefs.active, prefs.safe_mode.isChecked(),
+               prefs.tempo.currentData(), prefs.tempo_sample.isChecked(), prefs.compact.isChecked())
         if not prefs.full.isChecked():
             self.sample = self.last = None
             if self.height() != 228:

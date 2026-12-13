@@ -8,7 +8,7 @@ from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QComboBox, QD
 import lcu
 from desktop.task_queue import QueueExecutor
 from .voice_audio import ClipPlayer, VoicePack
-from .voice_catalog import PHRASES, ROLES, TOPICS, asset_root, setting_key
+from .voice_catalog import MATCH_PHRASES, PHRASES, ROLES, TOPICS, asset_root, setting_key
 from .voice_rules import VoiceRules
 from .widgets import button, label, panel
 from .navigation import navigation_icon
@@ -106,6 +106,9 @@ class Assistant(QObject):
         self.changed.emit()
 
     def deliver_phrase(self, phrase, *, preview=False):
+        # Одна проверка до текста, звука и очереди записей, в том числе для старых ID.
+        if phrase not in MATCH_PHRASES and not (preview and phrase == "sample"):
+            return
         if not preview and not self.flag("assistant/phrases/" + phrase):
             return
         self.last_phrase = PHRASES.get(phrase, "")
@@ -116,7 +119,7 @@ class Assistant(QObject):
         if self.phrase_channel(phrase, "voice"):
             path = self.pack.clip(self.voice, phrase)
             if path:
-                priority = 90 if phrase.startswith(("enemy_level", "level", "dragon", "baron", "elder")) else 50
+                priority = 90 if phrase.startswith(("dragon", "baron", "elder")) else 50
                 self.player.submit(path, phrase, self.settings.value("assistant/volume", 70, type=int),
                                    priority=priority, ttl=2 if phrase.endswith(("_60", "_30")) else 5)
         self.changed.emit()
@@ -340,9 +343,6 @@ class AssistantPage(QWidget):
                 contents.addWidget(toggle)
                 contents.addWidget(label(topic.description, "caption", wrap=True))
                 preview = topic.phrases[0]
-                # Pick a role's corresponding ward recording.
-                if topic.key == "early_ward":
-                    preview = "ward_jungle" if scope == "JUNGLE" else "ward_support" if scope == "UTILITY" else "ward_lane"
                 contents.addWidget(label(f"«{PHRASES[preview]}»", "captionStrong", wrap=True))
                 play = button("Пример подсказки", lambda _, phrase=preview: assistant.preview(phrase), "tab")
                 play.setIcon(navigation_icon("play"))
@@ -353,8 +353,6 @@ class AssistantPage(QWidget):
                 contents.addSpacing(8)
             self.sections[scope] = card
             layout.addWidget(card)
-        layout.addWidget(label("Ганки — оценка, а не обнаружение врага. Сравнение уровней требует известной роли оппонента. "
-                               "Исторические маршруты лесника и имена чемпионов в записи не включены.", "caption", wrap=True))
         self.show_category()
         self.phrase_toggles = {}
         self.channel_checks = {}
@@ -366,7 +364,7 @@ class AssistantPage(QWidget):
         phrase_list = QWidget()
         rows = QVBoxLayout(phrase_list)
         for key, text in PHRASES.items():
-            if key == "sample":
+            if key not in MATCH_PHRASES:
                 continue
             toggle = QCheckBox()
             toggle.setAccessibleName(text)

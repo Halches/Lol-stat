@@ -18,6 +18,14 @@ ARCHIVE = Path('games.json')
 DATA = Path('data')
 
 
+def has_result(info):
+    teams, players = info.get('teams'), info.get('participants')
+    if not isinstance(teams, list) or len(teams) != 2 or not isinstance(players, list) or not players:
+        return False
+    return (all(isinstance(row, dict) and type(row.get('win')) is bool for row in teams + players)
+            and teams[0]['win'] != teams[1]['win'])
+
+
 def save(path, value):
     temp = tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False)
     try:
@@ -76,7 +84,10 @@ def match_payload(mid, key, timeline=False):
             return False
         if timeline:
             return isinstance(info.get('frames'), list) and bool(info['frames'])
-        return type(info.get('queueId')) is int and type(info.get('gameDuration')) is int
+        if type(info.get('queueId')) is not int or type(info.get('gameDuration')) is not int:
+            return False
+        # Не сохраняем промежуточный ответ в кеше. Следующий запуск повторит запрос.
+        return info['queueId'] not in QUEUES or info['gameDuration'] < 600 or has_result(info)
 
     if path.exists():
         try:

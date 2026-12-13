@@ -38,7 +38,8 @@ class VoicePack:
             return None
         path = self.root / voice / f"{phrase}.{VOICES[voice]['extension']}"
         try:
-            if path.stat().st_size == entry.get("bytes") and path.stat().st_size > 100:
+            size = path.stat().st_size
+            if size > 100 and size == entry.get("bytes") and sha256(path.read_bytes()).hexdigest() == entry.get("sha256"):
                 return path
         except OSError:
             pass

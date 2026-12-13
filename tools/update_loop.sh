@@ -53,7 +53,7 @@ while :; do
   if [ "$new" != "0" ]; then
     # версию в Claude обновляем только по просьбе в чате, автоматически не запускаем
     rebuild && python fetch.py --acknowledge || exit 1
-    publish "Новые игры: $new" index.html data tools/{games,icons,seen,pending_matches,ranks,mastery,lp_history,lola,arena}.json beta/data.json || exit 1
+    publish "Новые игры: $new" index.html data/summary.json 'data/d-[0-9]*.json' tools/{games,icons,seen,pending_matches,ranks,mastery,lp_history,lola,arena}.json beta/data.json || exit 1
     gh api -X POST "repos/$GITHUB_REPOSITORY/pages/builds" > /dev/null || true
   elif ! git diff --quiet -- seen.json pending_matches.json || ! git ls-files --error-unmatch pending_matches.json >/dev/null 2>&1; then
     publish "Обновить очередь загрузки матчей" tools/{seen,pending_matches}.json || exit 1

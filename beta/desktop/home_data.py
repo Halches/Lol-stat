@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from core import ladder
+from match_history import activity_days, history_match
 from desktop.coach_data import position
 
 
@@ -47,6 +48,7 @@ def read_history(client, puuid, cutoff, history_limit):
             break
         available = True
         rows, history_has_more = page
+        rows = [row for row in rows if history_match(row, "q")]
         previous_size = len(games)
         for row in rows:
             game_id = row.get("gid")
@@ -146,13 +148,6 @@ def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZ
         weekly[key] = {"wins": sum(results), "games": len(results),
                        "complete": available and (settled or oldest is not None and oldest < week)}
 
-    activity = {}
-    for row in games:
-        stamp = started_at(row)
-        if month <= stamp <= timestamp:
-            day = datetime.fromtimestamp(stamp / 1000).date()
-            if day.year == first_day.year and day.month == first_day.month:
-                activity[day.day] = activity.get(day.day, 0) + 1
     matches = []
     for row in games:
         champion = catalog["ids"].get(str(row.get("champ")))
@@ -165,6 +160,7 @@ def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZ
             "remake": bool(row.get("remake")), "vision": row.get("visionScore"),
             "queue": row.get("q"), "duration": row.get("dur"), "cs": row.get("cs"), "damage": row.get("dmg"),
         })
+    activity = activity_days(matches, first_day.year, first_day.month, timestamp)
     start = rank_season_start(now)
     month_complete = available and (settled or oldest is not None and oldest < month)
     first_known_day = 1 if month_complete else datetime.fromtimestamp(oldest / 1000).day if oldest else now.day + 1

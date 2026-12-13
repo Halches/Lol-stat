@@ -22,12 +22,11 @@ jobs:
   update:
     runs-on: ubuntu-latest
     timeout-minutes: 350
-    env:
-      RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
-      INCREMENTAL: "1"
     steps:
       - name: Проверить ключ
         id: key
+        env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
         run: |
           if [ -z "$RIOT_API_KEY" ]; then
             echo "::notice::Секрет RIOT_API_KEY не задан, пропускаю."
@@ -35,7 +34,9 @@ jobs:
           else
             echo "ok=1" >> "$GITHUB_OUTPUT"
             K=$(printf '%s' "$RIOT_API_KEY" | tr -d '[:space:]"')
-            if printf '%s' "$K" | grep -Eq '^RGAPI-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then echo "Формат ключа верный (длина ${#K})"; else echo "::warning::Секрет RIOT_API_KEY не похож на ключ Riot: длина ${#K}, начало '${K:0:6}'"; fi
+            if ! printf '%s' "$K" | grep -Eq '^RGAPI-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'; then
+              echo "::warning::Проверьте формат секрета RIOT_API_KEY."
+            fi
           fi
 
       - uses: actions/checkout@v4
@@ -46,10 +47,16 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Проверять новые игры каждые 10 минут (около 5,5 часа)
+      - name: Проверить сборку сайта без сети
+        if: steps.key.outputs.ok == '1'
+        run: python -m unittest discover -s tools/tests -v
+
+      - name: Проверять завершённые игры каждые 10 минут (около 5,5 часа)
         if: steps.key.outputs.ok == '1'
         working-directory: tools
         env:
+          RIOT_API_KEY: ${{ secrets.RIOT_API_KEY }}
+          INCREMENTAL: "1"
           GH_TOKEN: ${{ github.token }}
           FIRE_URL: ${{ secrets.CLAUDE_FIRE_URL }}
           FIRE_TOKEN: ${{ secrets.CLAUDE_FIRE_TOKEN }}
