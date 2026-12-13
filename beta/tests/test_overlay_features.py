@@ -239,7 +239,9 @@ class PreferencesTests(unittest.TestCase):
     setUp = ux.ConnectionUXTests.setUp
     call = ux.ConnectionUXTests.call
 
-    def test_card_switches_on_tab_and_paints_missing_prices_without_dropping_rows(self):
+    def test_classic_switches_on_tab_and_paints_missing_prices_without_dropping_rows(self):
+        self.call("click", control="menu_overlays")
+        self.call("select", control="overlay_tempo_view", value="classic")
         controls = self.window.overlays
         controls.preferences_model.compact.setChecked(True)
         controls.preferences_model.alert_only.setChecked(True)

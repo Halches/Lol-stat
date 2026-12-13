@@ -65,13 +65,15 @@ class OverlayPreferences:
         self.tempo = self.choice(layout, "tempo_view", "Вид темпа игры", {
             "classic": "Классический", "strip": "Темп · полоса",
             "table": "Темп · таблица", "adaptive": "Темп · полоса и Tab",
-        }, "classic")
-        self.tempo.setToolTip("Можно закрепить полосу или таблицу. В режиме «Темп · полоса и Tab» таблица видна при удержании Tab.")
+        }, "table")
+        self.tempo.setToolTip("Вид «Темп · таблица» всегда раскрыт. В режиме «Темп · полоса и Tab» "
+                              "таблица видна при удержании Tab.")
         self.tempo_sample = self.toggle(layout, "tempo_sample", "Показать в приложении пример темпа по Tab")
         self.tempo_sample.toggled.connect(self.update_tempo)
         self.reflect_tempo()
         self.tempo.currentIndexChanged.connect(self.update_tempo)
         self.compact = self.toggle(layout, "compact", "Показывать детали, пока нажат Tab", False)
+        self.compact.setToolTip("Вид «Темп · таблица» остаётся раскрытым и при включённой настройке.")
         self.compact.toggled.connect(self.update_tempo)
         self.tier = self.choice(layout, "tier", "Сравнение с рангом", {"off": "Выкл.", **TIER_RU}, "off")
         layout.addWidget(label("Фарм в минуту сравнивается с целью помощника. Средние ранга за матч берутся "

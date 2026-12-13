@@ -125,9 +125,61 @@ class TempoWindowTests(unittest.TestCase):
         self.ctrl.update_match(True, cards)
         self.app.processEvents()
 
+    def test_default_table_does_not_require_tab_or_depend_on_compact(self):
+        self.assertFalse(self.window.settings.contains("overlays/tempo_view"))
+        self.assertEqual(self.read()["settings"]["tempoView"], "table")
+        self.assertEqual(self.read()["tools"]["tempoExample"]["view"], "table")
+        self.assertEqual(self.ctrl.gallery.previews["metrics"].sample.sizeHint(), QSize(264, 158))
+        self.call("set", control="overlay_compact", value=True)
+        self.game()
+        for down in (False, True, False):
+            self.tab = down
+            self.ctrl.sync()
+            live = self.read()
+            self.assertTrue(live["visible"]["metrics"])
+            view = live["tools"]["tempo"]
+            self.assertEqual(view["view"], "table")
+            self.assertFalse(view["compact"])
+            self.assertEqual([r["key"] for r in view["rows"]], ["csMinute", "cs", "kdaRatio", "gold"])
+            self.assertEqual(self.surface.size(), QSize(264, 158))
+        self.call("set", control="overlay_metrics", value=False)
+        self.tab = True
+        self.ctrl.sync()
+        self.assertFalse(self.read()["visible"]["metrics"])
+
+    def test_existing_role_profile_respects_hidden_card_and_explicit_view_on_reload(self):
+        settings = self.window.settings
+        prefix = "overlays/profiles/UTILITY/metrics/"
+        settings.setValue("overlays/manual_profile", "UTILITY")
+        settings.setValue("overlays/profiles/UTILITY/automatic", True)
+        settings.setValue(prefix + "position", [.31, .74])
+        settings.setValue(prefix + "enabled", False)
+        settings.setValue(prefix + "scale", 120)
+        settings.setValue("overlays/compact", True)
+        settings.setValue("overlays/reset_key", 120)
+        for saved in (None, "classic", "strip", "adaptive", "table"):
+            with self.subTest(saved=saved):
+                if saved:
+                    settings.setValue("overlays/tempo_view", saved)
+                ctrl = overlays.OverlayControls(self.window, settings, self.ctrl.artwork,
+                                                self.ctrl.cards["build"].card.catalog)
+                try:
+                    prefs = ctrl.preferences_model
+                    prefs.follow("UTILITY")
+                    state = prefs.state()
+                    self.assertEqual(state["tempoView"], saved or "table")
+                    self.assertFalse(state["cards"]["metrics"]["enabled"])
+                    self.assertEqual(state["cards"]["metrics"]["scale"], 120)
+                    self.assertEqual(state["hotkeys"]["reset"], 120)
+                    self.assertTrue(state["compact"])
+                    self.assertEqual(ctrl.cards["metrics"].position, (.31, .74))
+                    self.assertEqual(settings.value("overlays/tempo_view"), saved)
+                finally:
+                    ctrl.close()
+
     def test_local_api_preview_and_settings_survive_switching(self):
         field = self.call("read",control="overlay_tempo_view")["data"]
-        self.assertEqual(field["value"], "classic")
+        self.assertEqual(field["value"], "table")
         blocked = self.window.automation.dispatch(dict(method="set", control="overlay_tempo_sample", value=True))
         self.assertFalse(blocked["ok"])
         self.assertEqual(blocked["error"]["code"], "control_disabled")
@@ -195,7 +247,7 @@ class TempoWindowTests(unittest.TestCase):
                     self.assertTrue(data["visible"]["metrics"])
                     self.assertEqual(self.surface.position, (.51, .48))
                     self.assertEqual(data["settings"]["cards"], original["cards"])
-        self.choose("classic")
+        self.choose("table")
         self.assertEqual(self.read()["settings"], original)
 
     def test_game_tab_focus_missing_data_and_classic_restore(self):
