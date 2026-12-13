@@ -294,7 +294,8 @@ class Window(QWidget):
             combo.currentIndexChanged.connect(lambda index, combo=combo: self.choose_special_build(combo, index))
         self.choice_widgets = [*self.choices.values(), self.otp_choice, self.extra_build_choice]
         build_contents.addLayout(self.choice_grid)
-        self.build_source_button = button("Турнир на Leaguepedia ↗", self.open_build_source, "tab")
+        self.build_source_button = button("Турнир на Leaguepedia", self.open_build_source, "tab")
+        self.build_source_button.setIcon(navigation_icon("external"))
         build_contents.addWidget(self.build_source_button, alignment=Qt.AlignmentFlag.AlignLeft)
         item_header = QHBoxLayout()
         self.item_heading = label("Порядок покупки", "captionStrong")
@@ -353,7 +354,6 @@ class Window(QWidget):
         self.settings_panel = self.build_settings()
         self.profile_rail.queue.currentIndexChanged.connect(self.sync_profile_queue)
         self.dashboard.queue.currentIndexChanged.connect(self.sync_chart_queue)
-        self.dashboard.summary_period.currentIndexChanged.connect(self.refresh_profile_rail)
         self.settings_elsewhere = self.slot(layout)
         self.settings_elsewhere.addWidget(self.settings_panel)
         layout.addStretch()
@@ -507,10 +507,9 @@ class Window(QWidget):
 
     def build_menu_sidebar(self):
         sidebar = QFrame()
-        sidebar.setObjectName("dashboardSidebar")
+        sidebar.setObjectName("sidebarContent")
         layout = self.sidebar_layout = QVBoxLayout(sidebar)
-        layout.setContentsMargins(12, 19, 12, 15)
-        layout.setSpacing(7)
+        layout.setSpacing(5)
         self.sidebar_identity = QHBoxLayout()
         self.sidebar_identity.setSpacing(8)
         self.sidebar_mark = icon_label(34, "")
@@ -520,15 +519,15 @@ class Window(QWidget):
         self.sidebar_identity.addWidget(self.sidebar_brand, 1)
         self.profile_rail = ProfileRail(self.artwork)
         layout.addWidget(self.profile_rail)
-        layout.addSpacing(12)
+        layout.addSpacing(6)
         self.nav_buttons = {}
         for key, title in HOME_PAGES.items():
             control = button(title, lambda _checked=False, page=key: self.show_home_page(page),
                              "journalNav" if key in PRIMARY_PAGES else "dashboardNav")
             control.setAccessibleName(title)
             control.setToolTip(title)
-            control.setIcon(QIcon() if key in PRIMARY_PAGES else navigation_icon(key))
-            control.setIconSize(QSize(22, 22))
+            control.setIcon(navigation_icon(key))
+            control.setIconSize(QSize(20, 20))
             self.nav_buttons[key] = control
             if key not in PRIMARY_PAGES:
                 layout.addWidget(control)
@@ -548,19 +547,22 @@ class Window(QWidget):
     def build_journal_topbar(self):
         bar = QWidget()
         bar.setObjectName("journalTopbar")
-        contents = self.topbar_layout = QBoxLayout(QBoxLayout.Direction.LeftToRight, bar)
-        contents.setContentsMargins(22, 13, 22, 13)
-        contents.setSpacing(22)
-        contents.addLayout(self.sidebar_identity)
-        navigation = QHBoxLayout()
+        contents = self.topbar_layout = QGridLayout(bar)
+        contents.setContentsMargins(18, 10, 18, 10)
+        contents.setHorizontalSpacing(16)
+        contents.setVerticalSpacing(8)
+        contents.setColumnStretch(1, 1)
+        contents.addLayout(self.sidebar_identity, 0, 0)
+        navigation = self.primary_navigation = QHBoxLayout()
         navigation.setContentsMargins(0, 0, 0, 0)
         navigation.setSpacing(8)
         for key in PRIMARY_PAGES:
             navigation.addWidget(self.nav_buttons[key])
-        contents.addLayout(navigation, 1)
+        self.narrow_topbar = False
+        contents.addLayout(navigation, 0, 1)
         self.topbar_status = QVBoxLayout()
         self.topbar_status.setContentsMargins(0, 0, 0, 0)
-        contents.addLayout(self.topbar_status)
+        contents.addLayout(self.topbar_status, 0, 2)
         return bar
 
     def sync_profile_queue(self):
@@ -613,17 +615,15 @@ class Window(QWidget):
 
     def paint_navigation(self):
         collapsed = self.navigation_collapsed()
-        compact = self.width() < 1180
         self.sidebar_brand.setVisible(not collapsed)
-        self.navigation_toggle.setText("›" if collapsed else "Свернуть меню")
+        self.navigation_toggle.setIcon(navigation_icon("expand" if collapsed else "toggle"))
+        self.navigation_toggle.setText("" if collapsed else "Свернуть меню")
         self.navigation_toggle.setToolTip("Развернуть меню" if collapsed else "Свернуть меню")
         self.navigation_toggle.setAccessibleName("Развернуть меню навигации" if collapsed else "Свернуть меню навигации")
         for key, control in self.nav_buttons.items():
             title = PRIMARY_PAGES.get(key, HOME_PAGES[key])
             if key == "updates" and self.updates_page.available:
                 title += " •"
-            if compact and key == "assistant":
-                title = title.replace(" ", "\n", 1)
             control.setText(title if key in PRIMARY_PAGES else "" if collapsed else title)
             control.setAccessibleDescription("Текущий раздел" if key == self.home_page else "Открыть раздел " + HOME_PAGES[key])
             current = key == self.home_page
@@ -673,11 +673,20 @@ class Window(QWidget):
     def arrange_home(self):
         compact_sidebar = self.width() < 1180
         collapsed = self.navigation_collapsed()
-        self.menu_sidebar.setFixedWidth(64 if collapsed else 154 if compact_sidebar else 214)
-        self.sidebar_layout.setContentsMargins(8 if collapsed else 12, 19, 8 if collapsed else 12, 15)
-        self.body_layout.setContentsMargins(14 if self.width() < 900 else 22, 18, 14 if self.width() < 900 else 22, 14)
+        self.menu_sidebar.setFixedWidth(64 if collapsed else 220 if compact_sidebar else 248)
+        inset = 8 if collapsed else 10 if compact_sidebar else 14
+        self.sidebar_layout.setContentsMargins(inset, 14, inset, 12)
+        margin = 14 if self.width() < 900 else 22
+        self.body_layout.setContentsMargins(margin, 12, margin, 14)
         self.paint_navigation()
-        self.topbar_layout.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 1000 else QBoxLayout.Direction.LeftToRight)
+        narrow = self.width() < 1000
+        if self.narrow_topbar != narrow:
+            self.narrow_topbar = narrow
+            self.topbar_layout.removeItem(self.primary_navigation)
+            if narrow:
+                self.topbar_layout.addLayout(self.primary_navigation, 1, 0, 1, 3)
+            else:
+                self.topbar_layout.addLayout(self.primary_navigation, 0, 1)
         self.profile_rail.setVisible(not collapsed)
         self.profile_rail.set_compact(compact_sidebar or self.height() < 850)
         self.dashboard.set_profile_external(not collapsed)
@@ -689,7 +698,8 @@ class Window(QWidget):
             self.sidebar_mark.setFixedSize(28 if compact_sidebar else 34, 28 if compact_sidebar else 34)
             self.sidebar_identity.setSpacing(6 if compact_sidebar else 8)
             set_portrait(self.sidebar_mark, QPixmap(str(logo_path())), "L")
-        width = self.width() - self.menu_sidebar.width() - 52
+        width = self.width() - self.menu_sidebar.width() - 2 * margin - self.scroll.verticalScrollBar().sizeHint().width()
+        self.journal_banner.reflow(width)
         self.dashboard.reflow(width)
         self.match_history.reflow(width)
         self.settings_panel.setFixedWidth(min(694, width))
@@ -710,7 +720,7 @@ class Window(QWidget):
             self.set_notice("")
             self.scroll.verticalScrollBar().setValue(0)
         self.page_title.setText(HOME_PAGES[page])
-        self.page_title.setVisible(page not in PRIMARY_PAGES)
+        self.page_title.setVisible(page not in PRIMARY_PAGES and page != "formulas")
         for name, view in self.home_views.items():
             view.setVisible(name == page)
         self.paint_navigation()
@@ -758,9 +768,11 @@ class Window(QWidget):
             self.menu_notice.addWidget(self.notice)
             self.arrange_home()
             self.show_home_page(self.home_page)
-            controls = [*self.nav_buttons.values(), self.profile_rail.queue, self.journal_banner.action,
-                        self.scroll, self.dashboard.queue, self.dashboard.summary_period, self.dashboard.matches.latest,
-                        self.dashboard.matches.history, self.champion_input, self.role_input, self.preview_button,
+            controls = [*(self.nav_buttons[key] for key in PRIMARY_PAGES), self.profile_rail.queue,
+                        *(control for key, control in self.nav_buttons.items() if key not in PRIMARY_PAGES),
+                        self.navigation_toggle, self.scroll, self.journal_banner.action, self.dashboard.queue,
+                        self.dashboard.matches.latest, self.dashboard.matches.history, self.dashboard.summary_period,
+                        self.champion_input, self.role_input, self.preview_button,
                         *self.choice_widgets, self.build_source_button, self.site, self.save_button, self.site_button,
                         self.overlays.desktop_theme, self.overlays.desktop_scale,
                         *(widget for _, widget, _ in self.overlays.preferences_model.controls.values()),

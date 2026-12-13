@@ -173,6 +173,12 @@ menu_champions открывает чемпионов из загруженной
 те же рабочие настройки оверлеев. Старый путь через menu_settings сохранён.
 При переключении страниц используются те же экземпляры настроек/обработчики.
 profile_rank_queue (solo/flex) синхронизирован с rank_history_queue.
+Очередь меняет только ранг и его график. Блок «Все режимы» профиля
+охватывает все загруженные матчи независимо от очереди и overview_period.
+read model=profile возвращает journalSummary в формате summary за период
+all или null до загрузки истории. В trends значения идут от старых к новым,
+до 20 игр. Пропуски обозначены null. Цветная шкала показывает доли побед
+и поражений среди resultGames, матчи без результата в расчёт не входят.
 journal_primary — основное действие баннера текущей страницы; доступность и
 подпись читаются обычным read control=journal_primary.
 profile_scroll — вертикальная прокрутка профиля и дополнительных разделов в
@@ -190,6 +196,13 @@ history_filter_result (all/win/loss), history_filter_queue (all или цело�
 read model=history сохраняет прежний неотфильтрованный matches и offset/limit;
 добавляет filters и filteredMatches текущего аккаунта. Показать ещё сохраняет
 догрузку истории из клиента; пустой результат фильтра не означает конец истории.
+В filteredSummary сводка по всем совпадениям загруженной истории до
+применения offset/limit. У чемпионов та же шкала использует wins и losses.
+Пример проверки статистики конкретного чемпиона и его доли побед
+{"method":"click","control":"menu_history"}
+{"method":"set","control":"history_filter_champion","value":"Ahri"}
+{"method":"read","model":"history","limit":1}
+{"method":"read","model":"profile"}
 
 read model=champions: champions, loaded, available, hasMore. Статистика основана
 только на загруженных матчах текущего профиля. Кнопки перехода к матчам чемпионов

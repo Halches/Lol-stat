@@ -5,7 +5,7 @@ import time
 
 from PySide6.QtCore import QPointF, QRectF, QSignalBlocker
 from PySide6.QtGui import QColor, QPainter, QPen
-from PySide6.QtWidgets import QWidget, QVBoxLayout, QHBoxLayout, QComboBox
+from PySide6.QtWidgets import QWidget, QVBoxLayout, QBoxLayout, QHBoxLayout, QComboBox
 
 from desktop.coach_data import GOALS, checkpoint, eligible, evaluate_goal, group, insights
 from palette import MUTED, LINE, ACTIVE, GOOD, BAD
@@ -127,18 +127,25 @@ class CoachPage(QWidget):
         self.duels.activated.connect(lambda *_: self.goto(self.duels.currentData()))
         layout = section("Цель на пять матчей")
         self.progress = note(layout)
-        controls = QHBoxLayout()
+        controls = self.goal_row = QBoxLayout(QBoxLayout.Direction.LeftToRight)
         self.goal = field(controls, "goal", "Цель серии", )
         for key, caption in GOALS.items():
             self.goal.addItem(caption, key)
-        self.start = action(controls, "start", "Начать серию", self.start_goal)
-        self.stop = action(controls, "stop", "Отменить", self.stop_goal)
+        actions = QHBoxLayout()
+        self.start = action(actions, "start", "Начать серию", self.start_goal)
+        self.stop = action(actions, "stop", "Отменить", self.stop_goal)
+        controls.addLayout(actions)
         layout.addLayout(controls)
         layout = section("Последние 7 дней")
         self.week = note(layout)
         self.revisit = action(layout, "revisit", "Открыть матч с потерей перевеса", self.revisit_match)
         box.addStretch()
         self.populate({}, None)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.goal_row.setDirection(QBoxLayout.Direction.TopToBottom if self.width() < 610
+                                   else QBoxLayout.Direction.LeftToRight)
 
     def register(self, api):
         for key, entry in self.controls.items():

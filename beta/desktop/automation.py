@@ -249,7 +249,12 @@ class AutomationServer(QObject):
         if name == "autoImport":
             return self.window.auto_import.state()
         if name == "profile":
-            return {key: value for key, value in profile.items() if key != "matches"}
+            from home import summarize_matches
+            data = {key: value for key, value in profile.items() if key != "matches"}
+            data["journalSummary"] = summarize_matches(
+                profile.get("matches", []), "all", available=True, has_more=profile.get("historyHasMore", False)
+            ) if profile.get("historyAvailable") else None
+            return data
         if name == "summary":
             from home import summarize_matches
             return summarize_matches(profile.get("matches", []), self.window.dashboard.summary_period.currentData(),
@@ -265,7 +270,7 @@ class AutomationServer(QObject):
             if offset < 0 or not 1 <= limit <= 100:
                 raise UIError("invalid_value", "History requires offset>=0 and limit in 1..100.")
             matches = profile.get("matches", [])
-            from home import filter_matches
+            from home import filter_matches, summarize_matches
             filters = dict(self.window.match_history.filter_state())
             filtered = filter_matches(matches, filters["champion"], filters["result"], filters["queue"])
             filters.update(loaded=len(matches), matched=len(filtered), shown=min(filters["shown"], len(filtered)),
@@ -273,6 +278,8 @@ class AutomationServer(QObject):
                            available=profile.get("historyAvailable", False))
             return {"matches": matches[offset:offset + limit], "loaded": len(matches), "offset": offset,
                     "filters": filters, "filteredMatches": filtered[offset:offset + limit],
+                    "filteredSummary": summarize_matches(filtered, "all", available=filters["available"],
+                                                         has_more=filters["hasMore"]),
                     "hasMore": profile.get("historyHasMore", False), "available": profile.get("historyAvailable", False)}
         if name == "draft":
             return self.window.snapshot.get("draft")

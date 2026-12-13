@@ -181,7 +181,8 @@ class DesktopAuditTests(unittest.TestCase):
         for width in (1570, 1160, 670, 1570):
             with self.subTest(width=width):
                 window.resize(width, 770)
-                self.app.processEvents()
+                for _ in range(6):
+                    self.app.processEvents()
                 brand = window.sidebar_brand
                 self.assertEqual(brand.text(), "LoL Helper")
                 if width >= 900:
@@ -191,7 +192,8 @@ class DesktopAuditTests(unittest.TestCase):
                 else:
                     self.assertTrue(brand.isHidden())
                     self.assertFalse(window.sidebar_mark.isHidden())
-                self.assertEqual(window.menu_sidebar.width(), 64 if width < 900 else 154 if width < 1180 else 214)
+                self.assertEqual(window.menu_sidebar.width(), 64 if width < 900 else 220 if width < 1180 else 248)
+                self.assertEqual(window.menu_sidebar.horizontalScrollBar().maximum(), 0)
                 self.assertEqual(window.minimumWidth(), 670)
 
     def test_changed_champion_explains_why_preview_is_waiting(self):

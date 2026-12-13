@@ -38,14 +38,27 @@ class FormulaWindowTests(unittest.TestCase):
         self.assertTrue(self.page.isVisible())
         self.assertIn('formulas', self.window.nav_buttons)
         self.assertIsNone(self.page.summary.snapshot['comparison'])
+        self.assertTrue(self.page.summary.chart.isHidden())
         self.assertEqual(self.page.controls.fields['hp'].text(), '—')
         self.manual()
+        self.assertTrue(self.page.summary.chart.isVisible())
         self.assertEqual(self.page.summary.snapshot['comparison']['winners'], ['mr'])
         before = list(self.page.summary.chart.bars)
         self.page.controls.fields['hp'].setValue(2000)
         self.assertEqual(self.page.summary.snapshot['comparison']['winners'], ['hp'])
         self.assertNotEqual(self.page.summary.chart.bars, before)
         self.assertIn('2000', self.page.expression.text().replace(' ', ''))
+
+    def test_short_calculator_does_not_reserve_space_for_hidden_sections(self):
+        self.window.resize(1570, 940)
+        heights = []
+        for section in ('damage', 'haste', 'defense'):
+            self.page.section.setCurrentIndex(self.page.section.findData(section))
+            for _ in range(8):
+                self.app.processEvents()
+            self.assertEqual([k for k, w in self.page.sections.items() if w.isVisible()], [section])
+            heights.append(self.page.height())
+        self.assertGreater(heights[0], max(heights[1:]) + 100)
 
     def test_every_section_has_a_graph_and_game_icons(self):
         for key in SECTIONS:

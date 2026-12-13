@@ -549,7 +549,7 @@ class OverlayControls(QObject):
     @staticmethod
     def setting_row(title, widget):
         row = QHBoxLayout()
-        row.addWidget(label(title, "captionStrong"))
+        row.addWidget(label(title, "captionStrong", wrap=True))
         row.addWidget(widget, 1)
         return row
 

@@ -2,8 +2,9 @@
 import unittest
 from unittest.mock import patch
 import test_desktop_audit as desktop_checks
-from PySide6.QtCore import QPoint
-from PySide6.QtWidgets import QApplication
+from PySide6.QtCore import QPoint, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QCheckBox
 
 try:
     from desktop.journal_pages import champion_rows
@@ -140,6 +141,113 @@ class JournalReleaseTests(unittest.TestCase):
         position=window.journal_banner.action.mapTo(window.scroll.viewport(),QPoint())
         self.assertGreaterEqual(position.y(),0)
         self.assertLess(position.y(),window.scroll.viewport().height())
+
+    def settle(self):
+        for _ in range(8):
+            self.app.processEvents()
+
+    def test_long_name_and_three_matches_fit_with_rank_chart_and_calendar(self):
+        window = self.window()
+        profile = window.snapshot['homeProfile']
+        profile['profile']['riot'] = 'Ш' * 16 + '#12345'
+        end = profile['matches'][0]['playedAt']
+        day = 86400000
+        profile.update(
+            ranks={'solo': dict(state='ranked', tier='EMERALD', div='IV', lp=64, w=230, l=218),
+                   'flex': dict(state='ranked', tier='GRANDMASTER', lp=1245, w=431, l=397)},
+            weekly={'solo': dict(wins=7, games=20, complete=False)},
+            trend={'solo': [(end - 8 * day, 2004), (end - day, 2033), (end, 2064)]},
+            range=(end - 300 * day, end),
+            month=dict(month=11, year=2026, today=26, days={25: 2, 26: 6}, available=True, complete=True))
+        window.paint_snapshot()
+        rail = window.profile_rail
+        for width, height in ((1570, 940), (1160, 770), (900, 680), (1570, 940)):
+            with self.subTest(width=width):
+                window.resize(width, height)
+                self.settle()
+                self.assertEqual(window.menu_sidebar.horizontalScrollBar().maximum(), 0)
+                self.assertEqual(window.scroll.horizontalScrollBar().maximum(), 0)
+                self.assertTrue(rail.stats_body.isVisible())
+                self.assertGreaterEqual(rail.name.height(), rail.name.heightForWidth(rail.name.width()))
+                for control in (rail.queue, rail.losses, *rail.stats.values()):
+                    right = control.mapTo(window.menu_sidebar.viewport(), QPoint(control.width(), 0)).x()
+                    self.assertLess(right, window.menu_sidebar.viewport().width())
+                rows = window.dashboard.matches.rows
+                self.assertEqual(len(rows), 3)
+                self.assertTrue(all(row.cs.isVisible() and row.damage.isVisible() for row in rows))
+                if width == 1570:
+                    last = rows[-1]
+                    self.assertLessEqual(last.mapTo(window, QPoint(0, last.height())).y(), height)
+        chart = window.dashboard.trend
+        chart.grab()
+        self.assertGreater(chart.marks[-1][0].x() - chart.marks[0][0].x(), chart.width() / 2)
+        calendar = window.dashboard.activity
+        calendar.grab()
+        self.assertEqual(len(calendar.cells), 30)
+        self.assertTrue(all(calendar.rect().contains(cell.toAlignedRect()) for cell in calendar.cells.values()))
+        window.activateWindow()
+        calendar.setFocus(Qt.FocusReason.TabFocusReason)
+        self.settle()
+        self.assertTrue(calendar.hasFocus())
+        QTest.keyClick(calendar, Qt.Key.Key_Left)
+        self.assertEqual(calendar.selected_day, 25)
+        QTest.keyClick(calendar, Qt.Key.Key_Up)
+        self.assertEqual(calendar.selected_day, 18)
+        window.snapshot.update(phase='offline', connection=dict(state='offline', history='cached', profileCached=True))
+        window.paint_snapshot()
+        window.scroll.verticalScrollBar().setValue(0)
+        self.settle()
+        self.assertTrue(window.dashboard.retry.isVisible())
+        self.assertLessEqual(last.mapTo(window, QPoint(0, last.height())).y(), window.height())
+
+    def test_profile_and_filtered_bars_use_known_outcomes_of_the_current_account(self):
+        window = self.window()
+        profile = window.snapshot['homeProfile']
+        profile['matches'][1]['win'] = None
+        profile['ranks']['flex'] = dict(state='ranked', tier='GOLD', div='II', lp=33)
+        window.paint_snapshot()
+        self.good(window, 'select', control='profile_rank_queue', value='flex')
+        rail = window.profile_rail
+        self.assertEqual(rail.rank.text(), 'Золото II')
+        self.assertEqual(window.dashboard.queue.currentData(), 'flex')
+        summary = self.good(window, 'read', model='profile')['data']['journalSummary']
+        self.assertEqual((summary['games'], summary['resultGames']), (24, 23))
+        self.assertEqual((rail.results.wins, rail.results.losses), (15, 8))
+        self.assertEqual(rail.trends['kda'].values, summary['trends']['kda'])
+        self.assertTrue(rail.unknown.isVisible())
+        response = window.automation.dispatch(dict(method='select', control='profile_rank_queue', value='aram'))
+        self.assertFalse(response['ok'])
+        self.assertEqual(rail.queue.currentData(), 'flex')
+        self.good(window, 'click', control='menu_history')
+        self.good(window, 'set', control='history_filter_champion', value='Ahri')
+        data = self.good(window, 'read', model='history', limit=1)['data']
+        self.assertEqual(len(data['filteredMatches']), 1)
+        self.assertEqual(data['filteredSummary']['resultGames'], 11)
+        bar = window.match_history.results
+        self.assertEqual((bar.wins, bar.losses), (7, 4))
+        self.assertEqual(data['filteredSummary']['wins'], bar.wins)
+        self.good(window, 'set', control='history_filter_champion', value='Vex')
+        self.assertTrue(bar.isHidden())
+        window.snapshot['homeProfile'] = {}
+        window.paint_snapshot()
+        self.assertTrue(rail.stats_body.isHidden())
+        self.assertIsNone(self.good(window, 'read', model='profile')['data']['journalSummary'])
+
+    def test_manually_expanded_menu_does_not_clip_settings_or_coach_at_minimum_width(self):
+        window = self.window()
+        window.resize(670, 770)
+        self.good(window, 'click', control='navigation_toggle')
+        for page in ('overlays', 'settings', 'coach', 'history', 'champions', 'overview'):
+            self.good(window, 'click', control='menu_' + page)
+            self.settle()
+            self.assertEqual(window.scroll.horizontalScrollBar().maximum(), 0, page)
+            for box in window.scroll.findChildren(QCheckBox):
+                if box.isVisible():
+                    self.assertGreaterEqual(box.width(), box.minimumSizeHint().width(), box.text())
+            if page == 'coach':
+                goal = window.coach.goal
+                for i in range(goal.count()):
+                    self.assertGreater(goal.width(), goal.fontMetrics().horizontalAdvance(goal.itemText(i)) + 34)
 
 
 if __name__=='__main__':

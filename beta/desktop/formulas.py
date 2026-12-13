@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from PySide6.QtCore import QSignalBlocker
 from PySide6.QtWidgets import (QWidget, QGridLayout, QDoubleSpinBox,
-                               QStackedWidget, QLabel, QComboBox, QSizePolicy)
+                               QLabel, QComboBox, QSizePolicy)
 from . import game_formulas as f
 from .defense_advice import SECTIONS, STAT_NAMES
 from .formula_widgets import Page, Panel, Label, Button, row, combo, check
 from .formula_charts import FormulaChart, fmt
+from .palette import ACCENT
 
 
 def icon_label(app, text, icon):
@@ -68,7 +69,7 @@ def refresh_number(field, value, automatic=False, missing=False):
 
 
 def source_link(title, page):
-    label = QLabel(f'<a href="https://wiki.leagueoflegends.com/en-us/{page}">{title} · League of Legends Wiki</a>')
+    label = QLabel(f'<a style="color:{ACCENT}" href="https://wiki.leagueoflegends.com/en-us/{page}">{title} · League of Legends Wiki</a>')
     label.setOpenExternalLinks(True)
     label.setWordWrap(True)
     return label
@@ -81,20 +82,6 @@ def flexible_combo(options, value, changed):
     control.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
     control.setMinimumWidth(0)
     return control
-
-
-class FormulaStack(QStackedWidget):
-    def __init__(self):
-        super().__init__()
-        self.currentChanged.connect(lambda _: self.updateGeometry())
-
-    def sizeHint(self):
-        widget = self.currentWidget()
-        return widget.sizeHint() if widget else super().sizeHint()
-
-    def minimumSizeHint(self):
-        widget = self.currentWidget()
-        return widget.minimumSizeHint() if widget else super().minimumSizeHint()
 
 
 class DefenseSummary(Panel):
@@ -118,9 +105,12 @@ class DefenseSummary(Panel):
         self.snapshot = snap = self.app.defense_advisor.snapshot()
         self.source.setText(snap['source'])
         comparison = snap['comparison']
+        if not self.compact:
+            self.chart.setVisible(comparison is not None)
         if comparison is None:
             self.winner.setText(snap['reason'])
-            self.detail.setText('Ручной калькулятор доступен во вкладке «Формулы».')
+            self.detail.setText('Ручной калькулятор доступен во вкладке «Формулы».' if self.compact else
+                                'Для ручного расчёта отключи получение характеристик и долей урона из игры.')
             self.chart.set_bars([])
             return
         rows = comparison['rows']
@@ -386,8 +376,6 @@ class FormulasPage(Page):
         self.note('Меняй параметры: результат, подстановка и график пересчитываются вместе. Иконки взяты из игровых ресурсов.')
         self.section = flexible_combo(SECTIONS, app.s['formulas']['section'], self.select_section)
         self.box.addWidget(self.section)
-        self.stack = FormulaStack()
-        self.box.addWidget(self.stack)
         defense = Panel(kind=None, padding=0)
         self.controls = DefenseControls(app)
         self.summary = DefenseSummary(app)
@@ -401,11 +389,11 @@ class FormulasPage(Page):
         defense.box.addWidget(source_link('Смешанное эффективное здоровье', 'Health'))
         defense.chart = self.summary.chart
         self.sections = {'defense': defense}
-        self.stack.addWidget(defense)
+        self.box.addWidget(defense)
         for key in FIELDS:
             calculator = FormulaCalculator(app, key)
             self.sections[key] = calculator
-            self.stack.addWidget(calculator)
+            self.box.addWidget(calculator)
         self.select_section(app.s['formulas']['section'], save=False)
         self.refresh_live()
 
@@ -415,7 +403,9 @@ class FormulasPage(Page):
     def select_section(self, key, save=True):
         if not hasattr(self, 'sections') or key not in self.sections:
             return
-        self.stack.setCurrentWidget(self.sections[key])
+        # Скрытые калькуляторы не должны задавать высоту активного раздела.
+        for name, calculator in self.sections.items():
+            calculator.setVisible(name == key)
         self.app.s['formulas']['section'] = key
         if save:
             self.app.s.save()

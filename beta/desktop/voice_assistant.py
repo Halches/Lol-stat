@@ -11,6 +11,7 @@ from .voice_audio import ClipPlayer, VoicePack
 from .voice_catalog import PHRASES, ROLES, TOPICS, asset_root, setting_key
 from .voice_rules import VoiceRules
 from .widgets import button, label, panel
+from .navigation import navigation_icon
 
 
 def read_live():
@@ -263,10 +264,12 @@ class AssistantPage(QWidget):
         actions = QWidget()
         row = QHBoxLayout(actions)
         row.setContentsMargins(0, 0, 0, 0)
-        self.test = button("▶ Проверить голос", lambda: assistant.preview(), "tab")
+        self.test = button("Проверить голос", lambda: assistant.preview(), "tab")
+        self.test.setIcon(navigation_icon("play"))
         self.test.setEnabled(bool(assistant.pack.voices))
         row.addWidget(self.test)
-        self.stop = button("■ Остановить", assistant.player.stop, "tab")
+        self.stop = button("Остановить", assistant.player.stop, "tab")
+        self.stop.setIcon(navigation_icon("stop"))
         row.addWidget(self.stop)
         self.voice_row.addWidget(actions)
         contents.addLayout(self.voice_row)
@@ -341,7 +344,8 @@ class AssistantPage(QWidget):
                 if topic.key == "early_ward":
                     preview = "ward_jungle" if scope == "JUNGLE" else "ward_support" if scope == "UTILITY" else "ward_lane"
                 contents.addWidget(label(f"«{PHRASES[preview]}»", "captionStrong", wrap=True))
-                play = button("▶ Пример подсказки", lambda _, phrase=preview: assistant.preview(phrase), "tab")
+                play = button("Пример подсказки", lambda _, phrase=preview: assistant.preview(phrase), "tab")
+                play.setIcon(navigation_icon("play"))
                 play.setEnabled(bool(assistant.pack.voices))
                 contents.addWidget(play, alignment=Qt.AlignmentFlag.AlignLeft)
                 self.checks[(scope, topic.key)] = toggle
