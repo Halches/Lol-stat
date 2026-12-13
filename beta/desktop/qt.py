@@ -28,7 +28,7 @@ from desktop.update_service import apply_update, confirm_startup, last_update_er
 from overlays import OverlayControls
 from connection import connection_view
 from navigation import navigation_icon
-from desktop.live_overlays import LiveFeed
+from desktop.live_overlays import LiveFeed, overlay_context
 from journal_pages import JournalBanner, ProfileRail
 from desktop.champion_pages import ChampionJournal, TierList, ModeMenu
 from desktop.champion_stats import MODES
@@ -480,26 +480,24 @@ class Window(QWidget):
             self.automation.start()
 
     def update_live_cards(self, contents):
-        context = self.companion.voice_context or {}
+        context = overlay_context(self.companion)
+        limited = context.get("limited", False)
         session = context.get("generation"), context.get("gameId")
-        playing = self.snapshot.get("phase") == "game"
+        playing = self.snapshot.get("phase") == "game" or (
+            limited and self.snapshot.get("queueId") == context.get("queue"))
         current = (playing and context.get("active") and self.live_feed.session == session
                    and monotonic() - context.get("observedAt", 0) < 4)
         data = dict(contents) if current else {}
-        self.formulas.observe(self.live_feed.raw_snapshot if current else None, active=playing,
+        self.formulas.observe(self.live_feed.raw_snapshot if current and not limited else None, active=playing and not limited,
                               session=session, role=context.get("role", ""))
-        if current and self.assistant.session == session and self.assistant.text_message and monotonic() < self.assistant.text_until:
+        if current and not limited and self.assistant.session == session and self.assistant.text_message and monotonic() < self.assistant.text_until:
             if self.assistant.flag("assistant/enabled", False):
                 data["advice"] = {"title": "Подсказка", "lines": [self.assistant.text_message]}
-        data["build"] = self.match_build if current and self.live_feed.build_session == session else None
+        data["build"] = self.match_build if current and not limited and self.live_feed.build_session == session else None
         self.overlays.tools.observe(session if playing else None, self.snapshot.get("queueId"),
                                     self.live_feed.raw_snapshot if current else None, data, self.overlays.preferences_model,
                                     self.snapshot.get("comparisonPoints"))
-        if current and "advice" not in data and self.overlays.tools.available:
-            tools = self.overlays.tools
-            recent = next((item for item in tools.log if "к медиане" in item["text"] and 0 <= tools.now - item["sec"] < 8), None)
-            if recent:
-                data["advice"] = dict(title="Личная норма", lines=[recent["text"]])
+        self.overlays.purchase_status = self.live_feed.purchase_status
         self.overlays.update_match(playing, data)
 
     @staticmethod

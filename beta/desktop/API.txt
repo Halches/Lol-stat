@@ -87,6 +87,72 @@ status, log, guide, exercise, pinned, visible и текущая card.
 упражнения возможен только в тренировке с известным счётом миньонов.
 Недоступное действие возвращает control_disabled, неверное — invalid_value.
 
+Оверлеи матча и диагностика
+Все изменения ниже доступны в menu_overlays. Чтение — read model=overlays.
+Данные настроек находятся в settings, видимость в visible, результаты
+матча в live и tools. При недоступном действии ожидайте control_disabled,
+при неверном значении — invalid_value. Версия протокола не меняется.
+
+• Уведомления. tools.notice содержит одну выбранную строку advice или
+  objectives, иначе null. tools.pending хранит текстовые сообщения с полями
+  priority и until по игровым часам. Включённое напоминание об объекте важнее
+  личной нормы, затем идут подсказки. Текст хранится до 8 секунд, дубли
+  отбрасываются 15 секунд. Журнал показывает до шести последних сообщений
+  из tools.log. Пока журнал открыт, оповещения скрыты. При смене матча
+  журнал сбрасывается. overlay_advice и overlay_objectives независимы.
+• tools.metrics показывает текущие строки карточки с label, value и delta.
+  Для линии первыми идут фарм и наличные. Для леса live.metrics.visual.next
+  содержит ближайший объект. При показе этого же таймера над картой вторая
+  копия скрывается. Для поддержки используются vision и participation
+  (проценты), если известен счёт. В тренировке участия нет. Источники
+  подписаны в source, targetSource и rank.source. overlay_compact скрывает
+  компоненты покупки и дополнительные строки темпа до нажатия Tab.
+• click overlay_role_preset доступен вне игры для пяти позиций. Включает
+  автовыбор и заменяет только набор видимых карточек текущей позиции
+  по settings.presets. Координаты и оформление сохраняются. Ручной выбор
+  профиля сохраняется и при перезапуске приложения.
+• Справка использует базовые Q/W/E/R патча Data Dragon. tools.guide.matchup
+  содержит me, enemy и count для подтверждённой пары, иначе null. При
+  расхождении патча клиента и каталога live.metrics.visual.guideCompatible
+  принимает false. При отсутствии пары возможны общие советы. Описания сокращаются при нехватке
+  места. tools.placement показывает kind, side, compact и scale или reason
+  со значением no_space. Справка не вычисляет фактические перезарядки.
+• select overlay_display принимает auto и прежние разрешения. В auto приоритет
+  у окна игры, затем game.cfg, затем экрана. click overlay_layout_refresh
+  повторно читает game.cfg без записи. При overlay_hud_auto=true поля,
+  успешно полученные из [HUD], доступны только для чтения. Для ручной
+  настройки задайте через set overlay_hud_auto=false, overlay_hud_scale
+  (целое 0..100), overlay_map_scale (0..300) и overlay_map_left (флаг).
+  settings.layout.geometry содержит size в пикселях, source, hud, map, left,
+  auto, detected и frame. Границы карты и магазина приблизительны.
+  Таблица Tab использует распознанную рамку, если та доступна для этого
+  разрешения. В режиме overlay_compatible ближайший известный объект
+  live.objectives.visual.nearest показывается над картой между напоминаниями,
+  если не включён overlay_alert_only. Назначение overlay_pin_key позволяет
+  закрепить сводку вместо отдельных карточек темпа, линии и покупки.
+• tools.diagnostics содержит queue, name, mode, active, foreground,
+  dataAvailable и cards.<ключ> с enabled, visible, reason и message.
+  mode — full, limited, unsupported или unknown. На EUW в обычных очередях
+  400, 430 и 490 при подтверждённом CLASSIC на карте 11 доступны только
+  темп, стоимость предметов, объекты и просмотр журнала или сводки.
+  Это не включает автоимпорт, голос, проверку экрана магазина и ранговое
+  сравнение. Нужны свежая сессия и подтверждённый игрок.
+• Для выбранной overlay_card через set задаются overlay_card_background
+  (40..120 процентов базовой плотности) и overlay_card_font (85..125
+  процентов размера текста). У build только значки, изменение текста
+  заблокировано. Значения доступны в settings.readability.<ключ>.background
+  и font. Параметры применяются к карточке, галерее и предпросмотру.
+
+{"method":"click","control":"menu_overlays"}
+{"method":"select","control":"overlay_profile","value":"UTILITY"}
+{"method":"click","control":"overlay_role_preset"}
+{"method":"select","control":"overlay_card","value":"metrics"}
+{"method":"set","control":"overlay_card_background","value":115}
+{"method":"set","control":"overlay_card_font","value":110}
+{"method":"select","control":"overlay_display","value":"auto"}
+{"method":"click","control":"overlay_layout_refresh"}
+{"method":"read","model":"overlays"}
+
 ОВЕРЛЕИ И ПРОФИЛИ ПОЗИЦИЙ (3.0.14)
 Откройте menu_overlays. Модель overlays сохраняет прежние ключи и добавляет
 settings и visible. В visible указана фактическая видимость отдельных окон
@@ -100,7 +166,8 @@ cards.<ключ> — enabled, scale, inherit и opacity. Поле positions на
 UTILITY. Вне игры выберите позицию, задайте overlay_profile_auto через set,
 затем настройте видимость обычными переключателями overlay_<ключ> (для сборки
 прежний overlay). В игре смена профиля и флага заблокирована. При неизвестной
-позиции используется общий профиль. После матча восстанавливается выбранный
+позиции сохраняется выбранный вручную профиль. Для известной роли без
+автовыбора действует общий профиль. После матча восстанавливается выбранный
 для редактирования профиль. Положение сохраняется через overlay_position или
 Alt. Сброс положения в профиле позиции возвращает общее положение.
 

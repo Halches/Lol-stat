@@ -7,6 +7,18 @@ from rank_labels import TIER_RU
 from overlay_themes import MIN_SCALE, MAX_SCALE
 from widgets import button, label
 from desktop.layout_preview import LayoutPreview
+from desktop.overlay_geometry import game_layout
+
+
+# Меняется только состав. Координаты и оформление остаются у владельца профиля.
+BASE = ("metrics", "tab", "advice", "objectives")
+PRESETS = {
+    "TOP": BASE + ("lane", "purchase", "standings"),
+    "MIDDLE": BASE + ("lane", "purchase", "build"),
+    "BOTTOM": BASE + ("lane", "purchase", "build", "standings"),
+    "JUNGLE": BASE + ("standings", "build"),
+    "UTILITY": BASE + ("lane", "build"),
+}
 
 
 class OverlayPreferences:
@@ -18,7 +30,7 @@ class OverlayPreferences:
         self.active = "common"
         self.match_role = None
         self.profile = self.choice(layout, "profile", "Профиль карточек", {"common": "Общий", **ROLES})
-        self.profile.currentIndexChanged.connect(lambda: self.activate(self.profile.currentData()))
+        self.profile.currentIndexChanged.connect(self.select_profile)
         layout.addWidget(owner.gallery)
         layout.addSpacing(10)
         layout.addWidget(label("Оформление и профиль", "section"))
@@ -29,10 +41,19 @@ class OverlayPreferences:
         self.auto.toggled.connect(lambda on: self.settings.setValue(self.prefix() + "automatic", on))
         layout.addWidget(label("Профиль хранит видимость, расположение, размер и непрозрачность карточек. "
                                "В матче профиль выбирается автоматически.", "caption", wrap=True))
+        self.preset = self.bind("role_preset", button("Применить набор позиции", self.use_preset, "tab"),
+                                "Включить готовый набор позиции и автовыбор профиля", "button")
+        layout.addWidget(self.preset)
+        self.preset_hint = label("", "caption", wrap=True)
+        layout.addWidget(self.preset_hint)
         self.target = self.choice(layout, "card", "Настроить карточку", {s.key: s.title for s in specs})
         self.scale = self.slider(layout, "card_scale", "Размер карточки", MIN_SCALE, MAX_SCALE)
         self.inherit = self.toggle(layout, "card_inherit", "Использовать общий масштаб")
         self.opacity = self.slider(layout, "card_opacity", "Непрозрачность", 30, 100)
+        self.background = self.slider(layout, "card_background", "Плотность фона", 40, 120)
+        self.font = self.slider(layout, "card_font", "Размер текста", 85, 125)
+        self.background.valueChanged.connect(lambda value: self.change("background", value))
+        self.font.valueChanged.connect(lambda value: self.change("font", value))
         back = self.bind("back_to_cards", button("К карточкам", self.return_to_card, "tab"),
                          "Вернуться к выбранной карточке", "button")
         layout.addWidget(back)
@@ -64,7 +85,7 @@ class OverlayPreferences:
         self.guide = self.choice(layout, "guide_key", "Удерживать для справки об умениях", keys, 119)
         self.sticky = self.choice(layout, "pin_key", "Закрепить или скрыть сводку", keys, 0)
         self.safe_mode = self.toggle(layout, "compatible", "Совместимость с другими оверлеями", False)
-        layout.addWidget(label("В совместимом режиме Alt не двигает панели, события сдвинуты от мини-карты. "
+        layout.addWidget(label("В совместимом режиме Alt не двигает панели. Ближайший объект показан над мини-картой. "
                                "Переназначьте совпадающие клавиши в одной из программ.", "caption", wrap=True))
         self.training_goal = self.choice(layout, "training_cs", "Тренировка · фарм за 10 минут",
                                          {0: "Выкл.", **{n: str(n)+" CS" for n in range(40, 111, 5)}}, 70)
@@ -78,9 +99,30 @@ class OverlayPreferences:
         self.diagnostic = label("", "caption", wrap=True)
         layout.addWidget(self.diagnostic)
         layout.addWidget(label("Проверка расположения", "section"))
+        self.detected = game_layout()
+        self.game_size = None
+        self.frame = None
         self.display = self.choice(layout, "display", "Игровое окно",
-                                   {s:s.replace("x"," × ") for s in ("1366x768","1920x1080","2560x1440","3440x1440","3840x2160")},
-                                   "1920x1080")
+                                   {"auto": "Автоматически", **{s:s.replace("x"," × ") for s in
+                                   ("1366x768","1920x1080","2560x1440","3440x1440","3840x2160")}}, "auto")
+        self.from_game = self.toggle(layout, "hud_auto", "Читать масштаб и сторону карты из game.cfg", True)
+        self.hud = self.slider(layout, "hud_scale", "Интерфейс игры", 0, 100)
+        self.map_size = self.slider(layout, "map_scale", "Мини-карта", 0, 300)
+        self.map_left = self.toggle(layout, "map_left", "Мини-карта слева", False)
+        for slider, path in ((self.hud, "hud_scale"), (self.map_size, "map_scale")):
+            slider.setValue(self.settings.value("overlays/"+path, 100, type=int))
+            self.numbers[slider].setText(f"{slider.value()}%")
+            slider.valueChanged.connect(lambda value, key=path: self.settings.setValue("overlays/"+key, value))
+            slider.valueChanged.connect(self.layout_info)
+        self.geometry_hint = label("", "caption", wrap=True)
+        layout.addWidget(self.geometry_hint)
+        self.rescan = self.bind("layout_refresh", button("Обновить из игры", self.reload_layout, "tab"),
+                                "Повторно прочитать геометрию из game.cfg", "button")
+        layout.addWidget(self.rescan)
+        self.from_game.toggled.connect(self.layout_info)
+        self.map_left.toggled.connect(self.layout_info)
+        self.display.currentIndexChanged.connect(self.layout_info)
+        self.layout_info()
         self.zone = self.choice(layout, "zone", "Проверить пересечения",
                                 {"Карта":"Мини-карта","Tab":"Таблица Tab","Магазин":"Магазин"}, "Карта")
         self.light = self.toggle(layout, "light", "Светлый фон для проверки читаемости", False)
@@ -97,6 +139,60 @@ class OverlayPreferences:
         self.last_move = None
         self.undo.setToolTip("Сначала переместите карточку.")
         layout.addWidget(self.undo)
+
+    def select_profile(self):
+        self.settings.setValue("overlays/manual_profile", self.profile.currentData())
+        self.activate(self.profile.currentData())
+
+    def reload_layout(self):
+        self.detected = game_layout()
+        self.layout_info()
+
+    def geometry(self):
+        values = self.detected if self.from_game.isChecked() else {}
+        size = self.display.currentData()
+        if size != "auto":
+            dims, source = tuple(map(int, size.split("x"))), "manual"
+        elif self.game_size:
+            dims, source = self.game_size, "game"
+        elif self.detected.get("display"):
+            dims, source = self.detected["display"], "game.cfg"
+        else:
+            screen = self.display.screen()
+            dims = (screen.size()*screen.devicePixelRatio()).toTuple()
+            source = "screen"
+        return dict(size=dims, source=source, hud=values.get("hud", self.hud.value()),
+                    map=values.get("map", self.map_size.value()), left=values.get("left", self.map_left.isChecked()),
+                    auto=self.from_game.isChecked(), detected=sorted(k for k in values if k != "display"),
+                    frame=self.frame if self.game_size == dims else None)
+
+    def layout_info(self):
+        info = self.geometry()
+        for key, widget in (("hud", self.hud), ("map", self.map_size), ("left", self.map_left)):
+            widget.setEnabled(key not in info["detected"])
+            widget.setToolTip("" if widget.isEnabled() else "Для ручной настройки отключите чтение game.cfg.")
+            with QSignalBlocker(widget):
+                if key == "left":
+                    widget.setChecked(info[key] if not widget.isEnabled() else
+                                      self.settings.value("overlays/map_left", False, type=bool))
+                else:
+                    path = "hud_scale" if key == "hud" else "map_scale"
+                    widget.setValue(info[key] if not widget.isEnabled() else
+                                    self.settings.value("overlays/"+path, 100, type=int))
+                    self.numbers[widget].setText(f"{widget.value()}%")
+        w, h = info["size"]
+        source = {"manual": "Вручную", "game": "Окно игры", "screen": "Экран", "game.cfg": "game.cfg"}[info["source"]]
+        note = ("Нет параметров game.cfg. Проверьте значения вручную." if info["auto"] and not info["detected"]
+                else "Из game.cfg взяты заблокированные параметры." if info["detected"] else "Масштаб задан вручную.")
+        self.geometry_hint.setText(f"{source} · {w} × {h}. {note}")
+
+    def use_preset(self):
+        if not self.preset.isEnabled() or self.active not in PRESETS:
+            return
+        for key in self.owner.desktop:
+            self.settings.setValue(self.path(key, "enabled"), key in PRESETS[self.active])
+        self.auto.setChecked(True)
+        self.activate(self.active)
 
     def return_to_card(self):
         key = self.target.currentData()
@@ -188,13 +284,22 @@ class OverlayPreferences:
         return dict(scale=self.owner.scale_percent if inherited else scale,
                     opacity=max(30, min(100, opacity)), inherit=inherited)
 
+    def readability(self, key):
+        return {field: max(slider.minimum(), min(slider.maximum(),
+                    self.settings.value(self.path(key, field), 100, type=int)))
+                for field, slider in (("background", self.background), ("font", self.font))}
+
     def reflect(self):
-        style = self.appearance(self.target.currentData())
+        key = self.target.currentData()
+        style = dict(self.appearance(key), **self.readability(key))
+        self.font.setEnabled(key != "build")
+        self.font.setToolTip("У сборки только значки." if key == "build" else "")
         with QSignalBlocker(self.inherit):
             self.inherit.setChecked(style["inherit"])
         self.scale.setEnabled(not style["inherit"])
         self.scale.setToolTip("Сними галочку общего масштаба для настройки размера." if style["inherit"] else "")
-        for slider, field in ((self.scale, "scale"), (self.opacity, "opacity")):
+        for slider, field in ((self.scale, "scale"), (self.opacity, "opacity"),
+                              (self.font, "font"), (self.background, "background")):
             with QSignalBlocker(slider):
                 slider.setValue(style[field])
                 self.numbers[slider].setText(f"{style[field]}%")
@@ -211,6 +316,11 @@ class OverlayPreferences:
         self.auto.setToolTip("Для этой настройки сначала выбери позицию." if profile == "common"
                              else "Сменить профиль можно между матчами." if self.match_role is not None
                              else "Применять настройки этой позиции при входе в матч.")
+        self.preset.setEnabled(profile in PRESETS and self.match_role is None)
+        self.preset.setToolTip(self.auto.toolTip() if not self.preset.isEnabled() else "Сохранить положение и оформление.")
+        names = [self.owner.desktop[k].accessibleName() for k in PRESETS.get(profile, ())]
+        self.preset_hint.setText("Набор включит автовыбор и оставит карточки " + ", ".join(names) + "."
+                                 if names else "Выберите позицию для готового набора. Если роль неизвестна, останется ручной профиль.")
         with QSignalBlocker(self.profile), QSignalBlocker(self.auto):
             self.profile.setCurrentIndex(self.profile.findData(profile))
             self.auto.setEnabled(profile != "common" and self.match_role is None)
@@ -240,7 +350,7 @@ class OverlayPreferences:
         self.profile.setEnabled(role is None)
         self.profile.setToolTip("Во время игры профиль выбирается по позиции." if role is not None else "")
         use_role = role in ROLES and self.settings.value(f"overlays/profiles/{role}/automatic", False, type=bool)
-        self.activate(self.before_match if role is None else role if use_role else "common")
+        self.activate(self.before_match if role not in ROLES else role if use_role else "common")
 
     def options(self):
         return dict(tier=self.tier.currentData() if self.owner.desktop["metrics"].isChecked() else "off",
@@ -253,7 +363,8 @@ class OverlayPreferences:
         return dict(profile=self.active, role=self.match_role, selectedCard=self.target.currentData(),
                     hotkeys=dict(zip(("history", "guide", "pin", "reset"), [w.currentData() for w in self.keys])),
                     conflicts=self.conflicts, compatible=self.safe_mode.isChecked(), trainingCS=self.training_goal.currentData(),
-                    layout=dict(display=self.display.currentData(), zone=self.zone.currentData(), light=self.light.isChecked(), actualSize=self.full.isChecked(),
+                    presets=PRESETS, readability={k:self.readability(k) for k in self.owner.desktop},
+                    layout=dict(geometry=self.geometry(), display=self.display.currentData(), zone=self.zone.currentData(), light=self.light.isChecked(), actualSize=self.full.isChecked(),
                                 issues=self.preview.compute()[2], canUndo=bool(self.last_move)),
                     profiles={role: self.settings.value(f"overlays/profiles/{role}/automatic", False, type=bool)
                               for role in ROLES},

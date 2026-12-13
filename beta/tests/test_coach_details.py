@@ -108,6 +108,9 @@ class DetailsTests(unittest.TestCase):
         self.assertIn("0 смерт.", tool.log[0]["text"])
         self.assertIn("16 обзор", tool.log[0]["text"])
         self.assertNotIn(" CS", tool.log[0]["text"])
+        self.assertEqual(len(tool.pending), 1)
+        self.assertIn("обзор +3", tool.notification()["text"])
+        self.assertEqual(tool.notification()["title"], "Личная норма")
 
 
 class DetailUITests(unittest.TestCase):
@@ -161,3 +164,10 @@ class DetailUITests(unittest.TestCase):
         with patch.object(overlay_samples, "text") as draw:
             overlay_samples.SampleCard.draw_purchase(Mock(), Mock(), card["visual"])
         self.assertIn(build["source"], [c.args[1] for c in draw.call_args_list])
+        sample = overlay_samples.SampleCard(self.window.artwork, {}, kind="purchase")
+        card["visual"].update(components=["Меч"], provider="Клиент Riot · последний подходящий Solo/Duo")
+        sample.set_content(card)
+        full = sample.sizeHint().height()
+        sample.set_compact(True)
+        self.assertEqual(full - sample.sizeHint().height(), 21)
+        self.assertGreater(sample.sizeHint().height(), sample.dimensions["purchase"][1])
