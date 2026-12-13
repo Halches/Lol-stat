@@ -178,11 +178,14 @@ class Assistant(QObject):
                         self.player.retain({p for p in self.rules.valid_phrases if self.flag("assistant/phrases/" + p)})
                     else:
                         self.status = "Данные матча недоступны · озвучка приостановлена"
+                        self.text_message = ""
                         self.player.stop()
                         self.rules.engine.prev = None
                     for phrase in phrases if self.watching else []:
                         self.deliver_phrase(phrase)
             except (OSError, ValueError, TypeError, KeyError, AttributeError) as error:
+                self.watching = False
+                self.text_message = ""
                 self.player.stop()
                 if self.rules:
                     self.rules.engine.prev = None
@@ -327,9 +330,10 @@ class AssistantPage(QWidget):
                 if (not scope and topic.roles) or (scope and scope not in topic.roles):
                     continue
                 toggle = QCheckBox(topic.title)
-                toggle.setChecked(assistant.flag(setting_key(topic.key, scope), topic.default))
+                topic_key = setting_key(topic.key, scope)
+                toggle.setChecked(assistant.flag(topic_key, topic.default))
                 toggle.setAccessibleName(f"{ROLES.get(scope, 'Общие')}: {topic.title}")
-                toggle.toggled.connect(lambda value, key=setting_key(topic.key, scope): assistant.configure(key, value))
+                toggle.toggled.connect(lambda value, key=topic_key: assistant.configure(key, value))
                 contents.addWidget(toggle)
                 contents.addWidget(label(topic.description, "caption", wrap=True))
                 preview = topic.phrases[0]

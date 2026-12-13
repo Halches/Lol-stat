@@ -228,7 +228,9 @@ class AutomationServer(QObject):
                 from .connection import connection_view
             else:
                 from connection import connection_view
-            return dict(connection_view(self.window.snapshot), retryPending=getattr(self.window, "connection_retry_pending", False))
+            return dict(connection_view(self.window.snapshot),
+                        retryPending=bool(getattr(self.window, "connection_retry_pending", False)
+                                          or getattr(self.window, "connection_retry_running", False)))
         if name == "navigation":
             return {"page": self.window.home_page, "collapsed": self.window.navigation_collapsed(),
                     "automatic": not self.window.settings.contains("navigation/collapsed")}
@@ -284,7 +286,10 @@ class AutomationServer(QObject):
                                   "notes": r.notes, "url": r.url} for r in getattr(page, "releases", [])]}
         if name == "overlays":
             overlays = self.window.overlays
+            preferences = getattr(overlays, "preferences_model", None)
             return {"theme": getattr(overlays, "theme_id", None), "scale": getattr(overlays, "scale_percent", None),
+                    "settings": preferences.state() if preferences else {},
+                    "visible": {key: card.isVisible() for key, card in getattr(overlays, "cards", {}).items()},
                     "preview": getattr(overlays, "previewing", False),
                     "live": getattr(getattr(self.window, "live_feed", None), "contents", {}),
                     "tab": getattr(overlays, "tab_status", {"state": "hidden"}),
@@ -331,8 +336,8 @@ class AutomationServer(QObject):
             raise UIError("unknown_control", "Choose a draggable overlay from read model=overlays.")
         card = cards[key]
         if request.get("reset") is True:
-            card.position = None
             card.settings.remove(card.position_key)
+            card.restore_position()
         else:
             x, y = numeric(request.get("x")), numeric(request.get("y"))
             if not 0 <= x <= 1 or not 0 <= y <= 1:

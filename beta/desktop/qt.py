@@ -17,7 +17,7 @@ from draft import DraftScreen
 from home import Dashboard, MatchList, logo_path, set_portrait
 from theme import STYLE
 from widgets import button, icon_label, label, panel
-from worker import Companion, DDRAGON, DRAFT_PHASES, HOME_PHASES, PLAYING, ROLES, SOURCE_ERRORS
+from worker import Companion, DDRAGON, DRAFT_PHASES, HOME_PHASES, ROLES, SOURCE_ERRORS
 from desktop.task_queue import QueueExecutor, shutdown_shared_queue
 from desktop.voice_assistant import Assistant, AssistantPage
 from desktop.update_page import UpdatePage
@@ -81,7 +81,14 @@ class Window(QWidget):
         self.companion = Companion()
         self.executor = QueueExecutor(max_workers=1, priority=5)
         self.preview_executor = QueueExecutor(max_workers=1, priority=60)
-        self.settings = QSettings("LoL Helper", "Closed Beta")
+        if "--smoke" in sys.argv:
+            from PySide6.QtCore import QTemporaryDir
+            self.smoke_settings = QTemporaryDir()
+            if not self.smoke_settings.isValid():
+                raise RuntimeError("Не удалось создать каталог проверочных настроек")
+            self.settings = QSettings(self.smoke_settings.filePath("settings.ini"), QSettings.Format.IniFormat)
+        else:
+            self.settings = QSettings("LoL Helper", "Closed Beta")
         self.formulas = FormulaHost(self)
         self.assistant = Assistant(self.settings, self.companion, self,
                                    running="--probe" not in sys.argv and "--smoke" not in sys.argv)
@@ -89,6 +96,7 @@ class Window(QWidget):
         self.job = self.export_job = None
         self.role_change_pending = False
         self.connection_retry_pending = False
+        self.connection_retry_running = False
         self.draft_action_focus = None
         self.notice_draft_key = None
         self.draft_key = None
@@ -348,7 +356,7 @@ class Window(QWidget):
         self.review_button.hide()
         self.update_champion_index()
         self.timer = QTimer(self)
-        if not self.probe:
+        if not self.probe and "--smoke" not in sys.argv:
             self.timer.timeout.connect(self.poll)
             self.timer.start(225)
         self.automation = AutomationServer(self)
@@ -387,6 +395,8 @@ class Window(QWidget):
                                     card.insight_button, "button")
         for key, toggle in self.overlays.desktop.items():
             self.automation.add("overlay" if key == "build" else f"overlay_{key}", toggle.text(), toggle, "checkbox")
+        for key, (title, widget, kind) in self.overlays.preferences_model.controls.items():
+            self.automation.add(key, title, widget, kind)
         self.automation.add("site", "Адрес закрытого сайта", self.site, "text")
         self.automation.add("champion_search", "Чемпион", self.champion_input, "text")
         self.automation.add("preview_role", "Роль", self.role_input, "choice")
@@ -439,6 +449,7 @@ class Window(QWidget):
         for index, (_card, _title, _date, _body, link) in enumerate(self.updates_page.notes, 1):
             self.automation.add(f"update_notes_{index}", f"Полный патчноут · {index}", link, "button")
         self.live_feed = LiveFeed(self.companion, self)
+        self.live_feed.options = self.overlays.preferences_model.options
         self.live_feed.purchase_enabled = lambda: self.overlays.desktop["purchase"].isChecked()
         self.live_feed.changed.connect(self.update_live_cards)
         self.home_active = None
@@ -447,16 +458,19 @@ class Window(QWidget):
             self.automation.start()
 
     def update_live_cards(self, contents):
-        data = dict(contents)
         context = self.companion.voice_context or {}
-        self.formulas.observe(self.live_feed.raw_snapshot, active=self.snapshot.get("phase") == "game",
-                              session=self.live_feed.session, role=context.get("role", ""))
-        self.live_feed.build = self.match_build
-        if self.assistant.text_message and monotonic() < self.assistant.text_until:
+        session = context.get("generation"), context.get("gameId")
+        playing = self.snapshot.get("phase") == "game"
+        current = (playing and context.get("active") and self.live_feed.session == session
+                   and monotonic() - context.get("observedAt", 0) < 4)
+        data = dict(contents) if current else {}
+        self.formulas.observe(self.live_feed.raw_snapshot if current else None, active=playing,
+                              session=session, role=context.get("role", ""))
+        if current and self.assistant.session == session and self.assistant.text_message and monotonic() < self.assistant.text_until:
             if self.assistant.flag("assistant/enabled", False):
                 data["advice"] = {"title": "Подсказка", "lines": [self.assistant.text_message]}
-        data["build"] = self.match_build
-        self.overlays.update_match(self.snapshot.get("phase") == "game", data)
+        data["build"] = self.match_build if current and self.live_feed.build_session == session else None
+        self.overlays.update_match(playing, data)
 
     @staticmethod
     def slot(layout):
@@ -697,7 +711,8 @@ class Window(QWidget):
         self.home_connection.setMaximumWidth(300 if self.width() >= 1000 else self.width() - 44)
 
     def retry_connection(self):
-        if self.export_job is not None or self.role_change_pending:
+        if (self.export_job is not None or self.role_change_pending
+                or self.connection_retry_pending or self.connection_retry_running):
             return
         self.connection_retry_pending = True
         self.dashboard.retry.setEnabled(False)
@@ -727,8 +742,10 @@ class Window(QWidget):
                         self.scroll, self.dashboard.queue, self.dashboard.summary_period, self.dashboard.matches.latest,
                         self.dashboard.matches.history, self.champion_input, self.role_input, self.preview_button,
                         *self.choice_widgets, self.build_source_button, self.site, self.save_button, self.site_button,
-                        self.overlays.desktop_theme, self.overlays.desktop_scale, self.overlays.desktop_preview,
-                        *self.overlays.desktop.values(), *self.assistant_page.focus_controls(),
+                        self.overlays.desktop_theme, self.overlays.desktop_scale,
+                        *(widget for _, widget, _ in self.overlays.preferences_model.controls.values()),
+                        *self.overlays.desktop.values(), self.overlays.laboratory_toggle, self.overlays.desktop_preview,
+                        *self.assistant_page.focus_controls(),
                         self.updates_page.action, self.updates_page.github]
             for before, after in zip(controls, controls[1:]):
                 QWidget.setTabOrder(before, after)
@@ -1220,6 +1237,7 @@ class Window(QWidget):
                 return
             job, self.job = self.job, None
             previous = self.snapshot
+            retried, self.connection_retry_running = self.connection_retry_running, False
             try:
                 self.snapshot = job.result()
             except SOURCE_ERRORS:
@@ -1227,13 +1245,14 @@ class Window(QWidget):
             role_changed, self.role_change_pending = self.role_change_pending, False
             if role_changed:
                 self.paint_draft_action_result()
-            elif self.snapshot != previous or self.champion_catalog is not self.companion.catalog:
+            elif retried or self.snapshot != previous or self.champion_catalog is not self.companion.catalog:
                 self.paint_snapshot()
         self.open_pending_review()
         options = {"home": True, "history_limit": self.match_history.limit}
         if self.connection_retry_pending:
             options["refresh_connection"] = True
             self.connection_retry_pending = False
+            self.connection_retry_running = True
         self.job = self.executor.submit(self.companion.snapshot, **options)
 
     def paint_snapshot(self):
@@ -1263,7 +1282,8 @@ class Window(QWidget):
             self.latest_match = self.snapshot.get("latestMatch")
             profile = self.snapshot.get("homeProfile") or {}
             self.dashboard.populate(profile, connection_view(self.snapshot))
-            self.dashboard.retry.setEnabled(not self.connection_retry_pending and self.export_job is None
+            self.dashboard.retry.setEnabled(not self.connection_retry_pending and not self.connection_retry_running
+                                            and self.export_job is None
                                             and not self.role_change_pending
                                             and not (self.snapshot.get("connection") or {}).get("refreshing", False))
             self.dashboard.retry.setToolTip("Загрузка профиля или действие клиента уже выполняется. Дождитесь завершения."
@@ -1295,6 +1315,8 @@ class Window(QWidget):
             if self.draft_build is None:
                 self.draft_build = build
             self.match_build = build = self.draft_build
+        self.live_feed.build = self.match_build
+        self.live_feed.build_session = (generation, draft_key[3]) if self.match_build and draft_key else None
         self.stage.setText(PHASE_LABELS.get(phase, "ЛОББИ"))
         if build:
             patch = build.get('patch') or 'не подтверждён'
@@ -1355,11 +1377,11 @@ class Window(QWidget):
         can_apply_loadout = any(checked_parts.get(part, {'ok': True})['ok'] for part in ('runes', 'items'))
         can_apply_spells = checked_parts.get('spells', {'ok': True})['ok']
         can_import = bool(self.snapshot.get("locked")) and self.export_job is None and not self.role_change_pending
-        for key, button in self.choices.items():
-            button.setChecked(choice == key)
-            button.setVisible(can_choose and len(options) > 1 and key in options)
-            button.setEnabled(self.export_job is None and not self.role_change_pending)
-            button.setToolTip((options.get(key) or {}).get("source", ""))
+        for key, option in self.choices.items():
+            option.setChecked(choice == key)
+            option.setVisible(can_choose and len(options) > 1 and key in options)
+            option.setEnabled(self.export_job is None and not self.role_change_pending)
+            option.setToolTip((options.get(key) or {}).get("source", ""))
         self.import_button.setVisible(phase == "draft")
         self.import_button.setEnabled(can_import and can_apply_loadout)
         can_import_runes = (build or {}).get("canImportRunes", True) and checked_parts.get('runes', {'ok': True})['ok']
@@ -1467,6 +1489,8 @@ def main():
     app.setStyleSheet(STYLE)
     window = Window()
     if "--smoke" in sys.argv:
+        if "--test-api" in sys.argv and not window.automation.start(legacy=False):
+            raise RuntimeError("Не удалось запустить изолированную проверку API")
         from desktop.game_formulas import compare_defenses
         if compare_defenses(3000, 100, 30, (60, 40, 0))['winners'] != ['mr']:
             raise RuntimeError('Не прошла проверка защитного расчёта')
@@ -1474,13 +1498,14 @@ def main():
                     'tenacity', 'adaptive', 'crit', 'mana', 'regen', 'lifesteal', 'penetration', 'heal_power'):
             if window.formulas.icons.label('stat', key, 22).pixmap().isNull():
                 raise RuntimeError('В EXE отсутствует игровая иконка: ' + key)
-    if error := last_update_error():
+    if "--smoke" not in sys.argv and (error := last_update_error()):
         window.show_home_page("updates")
         window.updates_page.status.setText(f"Обновление не установлено. {error}")
     window.show()
-    confirm_startup()
     if "--smoke" in sys.argv:
-        QTimer.singleShot(2000, window.close)
+        QTimer.singleShot(60000 if "--test-api" in sys.argv else 2000, window.close)
+    else:
+        confirm_startup()
     return app.exec()
 
 

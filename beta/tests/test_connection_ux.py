@@ -51,6 +51,25 @@ class ConnectionUXTests(unittest.TestCase):
         self.assertTrue(submit.call_args.kwargs["refresh_connection"])
         self.assertFalse(self.window.connection_retry_pending)
 
+    def test_retry_reenables_after_unchanged_response_or_transport_error(self):
+        with patch.object(self.window.executor, "submit", side_effect=lambda *args, **kwargs: Future()):
+            for failed in (False, True):
+                self.call("click", control="connection_retry")
+                if self.window.job:
+                    self.window.job.set_result(dict(self.window.snapshot))
+                self.window.poll()
+                self.assertTrue(self.call("read", model="connection")["data"]["retryPending"])
+                self.window.paint_snapshot()
+                self.assertFalse(self.window.dashboard.retry.isEnabled())
+                if failed:
+                    self.window.job.set_exception(OSError())
+                else:
+                    self.window.job.set_result(dict(self.window.snapshot))
+                self.window.poll()
+                self.assertTrue(self.window.dashboard.retry.isEnabled())
+                self.assertFalse(self.call("read", model="connection")["data"]["retryPending"])
+                self.assertNotIn("Повторяем", self.window.dashboard.connection_message.text())
+
     def test_offline_build_example_fills_real_form_without_import(self):
         self.call("click", control="menu_builds")
         self.assertIn("без игры", self.window.home_connection.text())

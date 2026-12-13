@@ -19,6 +19,7 @@ else:
     import native
 from overlay_samples import SampleCard, ScoreboardDecoration
 from overlay_tab import TabFrameFinder
+from overlay_preferences import OverlayPreferences
 from overlay_themes import DEFAULT_THEME, MAX_SCALE, MIN_SCALE, THEMES, ThemePanel, asset_folder
 from palette import FG, LINE_STRONG
 from widgets import icon_label, label, panel
@@ -181,11 +182,11 @@ OVERLAYS = (
                 partial(SampleCard, kind="lane"), {}, (.815, .39), preview_only=False),
     OverlaySpec("standings", "Стоимость предметов", "Десять чемпионов по стоимости предметов, от большей к меньшей.",
                 partial(SampleCard, kind="standings"), {}, (.04, .31), preview_only=False),
-    OverlaySpec("purchase", "До покупки", "Предмет, выбранный справа от золота в магазине: распознавание иконки стандартного нижнего HUD. При неуверенном результате карточка скрыта.",
+    OverlaySpec("purchase", "До покупки", "Учитывает купленные компоненты. Для быстрого закупа нужна иконка рядом с золотом, для драфта — совместимая сборка с порядком покупки.",
                 partial(SampleCard, kind="purchase"), {}, (.815, .60), preview_only=False),
-    OverlaySpec("objectives", "События объектов", "Время с последнего подтверждённого события объекта.",
+    OverlaySpec("objectives", "События объектов", "Напоминания по таймерам Ущелья и время с последнего убийства. В тренировке ручное появление объекта может изменить расписание.",
                 partial(SampleCard, kind="objectives"), {}, (.55, .06), preview_only=False),
-    OverlaySpec("tab", "Перевес в Tab", "Полоска над игровой таблицей и разница по золоту между соперниками.",
+    OverlaySpec("tab", "Перевес в Tab", "Стоимость предметов команд, разница по строкам и сравнение на линии.",
                 partial(SampleCard, kind="tab"), {}, attached=True),
 )
 
@@ -208,7 +209,11 @@ class OverlaySurface(QWidget):
             self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, not interactive)
 
     def present(self, area, position=None):
-        visible = native.place_overlay(self, area, self.sizeHint(), position)
+        size = self.sizeHint()
+        # При первом показе и после смены высоты с Tab обновляем и буфер Qt, и окно Win32.
+        if self.size() != size:
+            self.resize(size)
+        visible = native.place_overlay(self, area, size, position)
         self.setVisible(visible)
 
 
@@ -231,13 +236,17 @@ class OverlayCard(OverlaySurface):
         super().__init__(spec.title, self.card)
         self.settings = settings
         self.default_position = spec.default_position
-        self.position_key = f"overlays/{spec.key}/position"
-        saved = settings.value(self.position_key)
-        self.position = saved_position(saved)
+        self.position_key = self.common_position_key = f"overlays/{spec.key}/position"
+        self.restore_position()
         self.content = None
         self.drag_offset = None
         self.editing = False
         self.set_interactive(False)
+
+    def restore_position(self):
+        self.position = saved_position(self.settings.value(self.position_key))
+        if self.position_key != self.common_position_key and self.position is None:
+            self.position = saved_position(self.settings.value(self.common_position_key))
 
     def set_content(self, content):
         if content != self.content:
@@ -291,13 +300,18 @@ def tab_values(live, detected):
     for left, right in zip(*detected["columns"]):
         a, b = by_champion.get(left), by_champion.get(right)
         differences.append((a["gold"] - b["gold"]) * (1 if own_left else -1) if a and b else None)
+    lane = live.get("lane")
+    if lane:
+        ours, theirs = detected["columns"] if own_left else reversed(detected["columns"])
+        if lane["me"]["champion"] not in ours or lane["opponent"]["champion"] not in theirs:
+            lane = None
     return {"gold": gold, "ownLeft": own_left, "differences": differences,
-            "columns": detected["columns"]}
+            "columns": detected["columns"], "lane": lane, "version": live.get("version")}
 
 
 class ScoreboardSurface(OverlaySurface):
-    def __init__(self):
-        self.decoration = ScoreboardDecoration()
+    def __init__(self, artwork=None):
+        self.decoration = ScoreboardDecoration(artwork)
         self.render_key = None
         super().__init__("Перевес в Tab", self.decoration)
         self.set_interactive(False)
@@ -307,8 +321,13 @@ class ScoreboardSurface(OverlaySurface):
         x, y = bounds["x"] + x0, bounds["y"] + top
         for _ in range(2):
             ratio = self.devicePixelRatioF()
-            bar = min(round(33 * scale * ratio), y - area.top())
-            target = QRect(x, y - bar, x1 - x0, bottom - top + bar)
+            available = y - area.top()
+            bar = min(round(33 * scale * ratio), available)
+            extra = round(36 * scale * ratio)
+            if (not (self.decoration.live or {}).get("lane") or available < bar + extra
+                    or x1 - x0 < 540 * scale * ratio):
+                extra = 0
+            target = QRect(x, y - bar - extra, x1 - x0, bottom - top + bar + extra)
             if bar < 16 or not area.contains(target):
                 self.hide()
                 return
@@ -325,13 +344,14 @@ class ScoreboardSurface(OverlaySurface):
             except OSError:
                 self.hide()
                 return
-        key = (theme, scale, bar/ratio, (body_top-top+bar)/ratio, (bottom-body_top)/ratio, self.decoration.live)
+        key = (theme, scale, bar/ratio, extra/ratio, (body_top-top+bar)/ratio, (bottom-body_top)/ratio, self.decoration.live)
         if key != self.render_key:
             self.render_key = key
             self.decoration.theme = theme
             self.decoration.scale = scale
             self.decoration.bar = bar / ratio
-            self.decoration.header = (body_top - top + bar) / ratio
+            self.decoration.extra = extra / ratio
+            self.decoration.header = (body_top - top + bar + extra) / ratio
             self.decoration.rows = (bottom - body_top) / ratio
             self.decoration.update()
         if not self.isVisible():
@@ -361,7 +381,7 @@ class OverlayControls(QObject):
         self.in_game = {}
         self.samples = {}
         self.tab_finder = TabFrameFinder()
-        self.scoreboard = ScoreboardSurface()
+        self.scoreboard = ScoreboardSurface(artwork)
         indicator = self.indicator_skin = ThemePanel()
         contents = QVBoxLayout(indicator)
         contents.setContentsMargins(11, 5, 11, 5)
@@ -381,6 +401,7 @@ class OverlayControls(QObject):
         desktop_layout.addLayout(desktop_slider)
         self.desktop_preview = QCheckBox("Предпросмотр в игре")
         self.desktop_preview.setToolTip("Показывает примерные данные поверх матча или тренировки.")
+        self.preferences_model = OverlayPreferences(self, desktop_layout, OVERLAYS)
         desktop_layout.addWidget(label("Действующие в матче", "captionStrong"))
         self.laboratory = QWidget()
         laboratory_layout = QVBoxLayout(self.laboratory)
@@ -503,7 +524,7 @@ class OverlayControls(QObject):
         desktop_layout.addWidget(self.laboratory)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.sync)
-        self.refresh_appearance()
+        self.preferences_model.activate("common")
         self.refresh_preview_controls()
         self.desktop_theme.currentIndexChanged.connect(lambda index: self.set_theme(self.desktop_theme.itemData(index)))
         self.desktop_scale.valueChanged.connect(self.set_scale)
@@ -551,7 +572,6 @@ class OverlayControls(QObject):
 
     def refresh_appearance(self):
         theme = THEMES[self.theme_id]
-        scale = self.scale_percent / 100
         self.drawer_skin.set_theme(theme)
         self.indicator_skin.set_theme(theme)
         self.drawer_rows.setStyleSheet(f"QWidget#overlayRows {{ background: {theme.base}; }}")
@@ -559,23 +579,32 @@ class OverlayControls(QObject):
         self.game_theme.setStyleSheet(f"color: {theme.light};")
         with QSignalBlocker(self.desktop_theme):
             self.desktop_theme.setCurrentIndex(self.desktop_theme.findData(self.theme_id))
-        for slider in (self.desktop_scale, self.game_scale):
-            slider.setStyleSheet(f"""
+        for slider in (self.desktop_scale, self.game_scale, self.preferences_model.scale, self.preferences_model.opacity):
+            style = f"""
                 QSlider::groove:horizontal {{ height: 4px; background: {LINE_STRONG}; border-radius: 2px; }}
                 QSlider::sub-page:horizontal {{ background: {theme.shadow}; border-radius: 2px; }}
                 QSlider::handle:horizontal {{
                     width: 13px; margin: -5px 0; border: 1px solid {FG};
                     border-radius: 7px; background: {theme.light};
                 }}
-            """)
-            with QSignalBlocker(slider):
-                slider.setValue(self.scale_percent)
+            """
+            if slider.styleSheet() != style:
+                slider.setStyleSheet(style)
+            if slider in (self.desktop_scale, self.game_scale):
+                with QSignalBlocker(slider):
+                    slider.setValue(self.scale_percent)
         for value in (self.desktop_percent, self.game_percent):
             value.setText(f"{self.scale_percent}%")
-        for card in self.cards.values():
-            card.card.set_appearance(theme, scale)
-        for sample in self.samples.values():
-            sample.set_appearance(theme, scale)
+        self.preferences_model.reflect()
+        self.styles = {key: self.preferences_model.appearance(key) for key in self.samples}
+        for key, sample in self.samples.items():
+            style = self.styles[key]
+            surface = self.cards.get(key, self.scoreboard)
+            surface.setWindowOpacity(style["opacity"] / 100)
+            if key in self.cards:
+                self.cards[key].card.set_appearance(theme, style["scale"] / 100)
+            sample.set_appearance(theme, style["scale"] / 100)
+            sample.setMinimumHeight(sample.sizeHint().height())
 
     def refresh_preview_controls(self):
         for toggle in (self.desktop_preview, self.game_preview):
@@ -605,7 +634,7 @@ class OverlayControls(QObject):
     def set_enabled(self, key, enabled):
         if not self.previewing and any(spec.key == key and spec.preview_only for spec in OVERLAYS):
             return
-        self.settings.setValue(f"overlays/{key}/enabled", enabled)
+        self.settings.setValue(self.preferences_model.path(key, "enabled"), enabled)
         for toggle in (self.desktop[key], self.in_game[key]):
             with QSignalBlocker(toggle):
                 toggle.setChecked(enabled)
@@ -613,6 +642,9 @@ class OverlayControls(QObject):
 
     def update_match(self, active, contents):
         self.match_active, self.match_contents = active, contents
+        role = contents.get("metrics", {}).get("visual", {}).get("role")
+        if not active or role is not None or self.preferences_model.match_role is None:
+            self.preferences_model.follow((role or "") if active else None)
         for spec in OVERLAYS:
             if not spec.attached:
                 if self.previewing:
@@ -638,10 +670,15 @@ class OverlayControls(QObject):
                 QToolTip.hideText()
             self.editing = editing
             self.timer.setInterval(25 if editing else 75)
+        tab_key_down = native.scoreboard_key()
+        prefs = self.preferences_model
         for key, card in self.cards.items():
-            visible = has_area and card.content is not None and self.desktop[key].isChecked()
-            if key == "tab" and not self.previewing:
-                visible = visible and native.scoreboard_key()
+            visible = has_area and (self.match_active or self.previewing) and card.content is not None and self.desktop[key].isChecked()
+            if key == "metrics":
+                card.card.set_compact(prefs.compact.isChecked() and not tab_key_down)
+            if key == "objectives" and visible and not self.previewing:
+                if prefs.alert_only.isEnabled() and prefs.alert_only.isChecked() and not tab_key_down:
+                    visible = bool(card.content.get("visual", {}).get("alert"))
             card.set_editing(editing and visible)
             if visible:
                 was_visible = card.isVisible()
@@ -651,7 +688,6 @@ class OverlayControls(QObject):
                 card.hide()
         live = (self.match_contents.get("tab") or {}).get("visual")
         tab_enabled = self.desktop["tab"].isChecked()
-        tab_key_down = native.scoreboard_key()
         show_tab = has_area and (self.previewing or self.match_active and live) and tab_enabled and tab_key_down
         tab_bounds = tuple(bounds[key] for key in ("x", "y", "width", "height")) if show_tab else None
         portraits = None
@@ -679,10 +715,13 @@ class OverlayControls(QObject):
         self.tab_status = {"state": "searching" if show_tab else "hidden"}
         if show_tab and not self.previewing and isinstance(detected, dict):
             values = tab_values(live, detected)
+            if not prefs.tab_lane.isChecked():
+                values["lane"] = None
             self.scoreboard.decoration.live = values
             self.tab_status = dict(values, state="attached", frame=list(frame), confidence=detected["confidence"])
         if show_tab and frame:
-            self.scoreboard.attach(area, bounds, frame, THEMES[self.theme_id], self.scale_percent / 100)
+            self.scoreboard.attach(area, bounds, frame, THEMES[self.theme_id], self.styles["tab"]["scale"] / 100)
+            self.tab_status["laneVisible"] = self.scoreboard.isVisible() and bool(self.scoreboard.decoration.extra)
             if not self.scoreboard.isVisible():
                 self.tab_status = {"state": "searching", "reason": "Рамка находится за доступной областью окна."}
         else:

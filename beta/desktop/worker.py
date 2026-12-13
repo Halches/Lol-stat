@@ -28,13 +28,13 @@ from desktop.riot_recommendations import from_pages
 
 if __package__:
     from .draft_analysis import DraftProfiles, team_capabilities
-    from .draft_stats import DraftStats, SUGGESTION_LIMIT
+    from .draft_stats import DraftStats, SUGGESTION_LIMIT as SUGGESTION_LIMIT
     from .extra_builds import SOURCE_ERRORS, lane_opponent, load_specials, situational_items, special_options, uncommon_build
     from .home_data import PAGE_SIZE, RankHistory, read_home
     from .profile_memory import ProfileMemory
 else:
     from draft_analysis import DraftProfiles, team_capabilities
-    from draft_stats import DraftStats, SUGGESTION_LIMIT
+    from draft_stats import DraftStats, SUGGESTION_LIMIT as SUGGESTION_LIMIT
     from extra_builds import SOURCE_ERRORS, lane_opponent, load_specials, situational_items, special_options, uncommon_build
     from home_data import PAGE_SIZE, RankHistory, read_home
     from profile_memory import ProfileMemory

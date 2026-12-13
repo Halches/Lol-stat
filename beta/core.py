@@ -400,9 +400,9 @@ class Game:
         matches=[p for p in self.players if p['riot'].casefold()==n] if '#' in n else [p for p in self.players if p['riot'].split('#')[0].casefold()==n or p['c'].casefold()==n]
         return matches[0] if len(matches)==1 else None
 
-    def objectives(self):
+    def objectives(self, *, practice=False):
         """Таймеры: дракон, личинки, Герольд, барон (по событиям убийства)."""
-        if not self.sr:return {}
+        if not self.sr and not (practice and self.mode == 'PRACTICETOOL'):return {}
         o = {}
         drakes = [e for e in self.events if e.get('EventName') == 'DragonKill']
         elder = [e for e in drakes if e.get('DragonType') == 'Elder']
@@ -723,8 +723,8 @@ class Engine:
             heal = tags.count('LifeSteal') + tags.count('SpellVamp')
             msg = []
             if ad + ap >= 6:
-                if ad >= 2 * ap: msg.append(f'в предметах врагов больше признаков AD; это не фактический состав нанесённого урона')
-                elif ap >= 2 * ad: msg.append(f'в предметах врагов больше признаков AP; это не фактический состав нанесённого урона')
+                if ad >= 2 * ap: msg.append('У врагов больше предметов на физический урон. Доли нанесённого урона неизвестны')
+                elif ap >= 2 * ad: msg.append('У врагов больше предметов на магический урон. Доли нанесённого урона неизвестны')
             if heal >= 3: msg.append('есть предметы с вампиризмом; оцени антихил с учётом реального лечения')
             if msg:
                 want=['против лечения'] if heal>=3 else []
@@ -1123,7 +1123,7 @@ def mode_build(html, champion, data, mode):
     for script in re.finditer(r'<script\b[^>]*type=["\']qwik/json["\'][^>]*>(.*?)</script>', html, re.S):
         try:
             objects = json.loads(script[1])['objs']
-            def read(ref):
+            def read(ref, objects=objects):
                 return objects[int(ref.rstrip('!'), 36)]
             records = [obj for obj in objects if isinstance(obj, dict)]
             context = any(all(key in obj and read(obj[key]) == expected for key, expected in
