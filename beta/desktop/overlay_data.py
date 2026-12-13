@@ -75,16 +75,22 @@ def purchase_card(game, catalog, build, quick_buy, source, game_patch):
     items = catalog.get("items", {})
     if not item or str(item) not in items:
         return None
-    cost = remaining_price(item, game.me["items"], items)
+    credited = []
+    cost = remaining_price(item, game.me["items"], items, credited=credited)
     if not valid_number(cost) or cost < 0:
         return None
     entry = items[str(item)]
     name = entry.get("n") or entry.get("name") or str(item)
     missing = max(0, math.ceil(cost - game.gold))
     title = "Выбрано в магазине" if screen else "Дальше по сборке"
-    return {"title": title, "lines": [name, f"Осталось заплатить {cost:.0f} · не хватает {missing}", title],
+    parts = [(items.get(k) or {}).get("n") or k for k in credited]
+    provider = title if screen else build.get("source") or title
+    lines = [name, f"Осталось заплатить {cost:.0f} · не хватает {missing}", provider]
+    if parts:
+        lines.append("В наличии · " + ", ".join(parts))
+    return {"title": title, "lines": lines,
             "visual": dict(version=catalog.get("patch"), item=item, name=name, price=missing, remaining=cost,
-                           gold=game.gold, source=source, progress=min(1, game.gold / cost) if cost else 1,
+                           components=parts, provider=provider, gold=game.gold, source=source, progress=min(1, game.gold / cost) if cost else 1,
                            confidence=quick_buy.get("confidence") if screen else None)}
 
 

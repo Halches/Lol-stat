@@ -1,5 +1,63 @@
 LoL Helper — локальный API интерфейса, протокол 1
 
+АВТОИМПОРТ И СТРАНИЦА РУН (3.0.15)
+Откройте menu_settings или вкладку draft_build_tab после загрузки сборки.
+Независимые флаги import_auto_runes, import_auto_spells, import_auto_items
+принимают только true/false. Изначально выключены. Пример последовательности
+запросов в лобби
+{"method":"click","control":"menu_settings"}
+{"method":"set","control":"import_auto_spells","value":true}
+{"method":"read","model":"autoImport"}
+
+Флаг в действующем драфте разрешает запись в LoL. Автоматический импорт
+ждёт 1,2 секунды стабильного выбора после фиксации пика в EUW 420/440.
+Перед записью проверяются драфт, карта, подключение, роль, патч и ревизия.
+Одна попытка на часть, драфт, чемпиона и роль. Смена варианта после записи
+не отменяет ручные исправления. Для новой попытки служат обычные кнопки.
+enabled — флаги. pending — идёт экспорт. handled — части, по которым уже
+была попытка, включая ручную. results содержит сообщения последней операции.
+В protection хранятся state (idle, ok, changed, unknown), before и selected
+с именем, ветками и девятью ID, changedSlots с номерами от 1. Копия своей
+страницы сохраняется локально для учётной записи. restore_runes_selected и
+restore_runes_before доступны только при наличии соответствующей копии
+в подтверждённом драфте. Чужие страницы при восстановлении не заменяются.
+Для следующего предмета из драфта приоритет у фактически импортированного
+плана. В overlays.live.purchase.visual есть provider и components.
+
+ТРЕНЕР (3.0.15)
+{"method":"click","control":"menu_coach"}
+{"method":"read","model":"coach"}
+Для coach_match и coach_duel используйте ID из options, для coach_moment —
+значение отрезка из options. coach_revisit открывает матч из недельной сводки.
+coach_goal принимает cs, safe или vision. coach_start начинает серию по
+очереди и позиции выбранного матча, coach_stop отменяет её. Модель coach
+возвращает match, report с series, moments, points, objects и d14, текущий
+highlight, baseline, matchup, week и goal с результатами games по ID.
+sec, start, end измеряются в секундах. Время матча playedAt в миллисекундах.
+Неопределённые значения опускаются или возвращаются как null.
+Подробная хронология загружается в лобби для последних 20 подходящих
+матчей и матча по выбору. В модели draft доступны personal, versus,
+comparisonPoints, composition и данные меток в allies[].profile.tags.
+
+ПАНЕЛИ МАТЧА (3.0.15)
+Откройте menu_overlays. В overlay_history_key, overlay_guide_key,
+overlay_reset_key и overlay_pin_key через select задаётся виртуальный
+код клавиши F6…F11 (117…122) или 0. Совпадающие команды отключаются
+до устранения конфликта. overlay_compatible отключает редактирование
+через Alt в бою. overlay_training_cs принимает 0 или 40…110 с шагом 5.
+Предпросмотр — overlay_display, overlay_zone, overlay_light и
+overlay_sample_size. overlay_undo отменяет последнее перемещение.
+settings.hotkeys, conflicts, compatible, trainingCS, layout содержат
+параметры, предупреждения и доступность отмены. В overlays.tools находятся
+status, log, guide, exercise, pinned, visible и текущая card.
+{"method":"match_panel","action":"history"}
+{"method":"match_panel","action":"hide"}
+Для action доступны history, guide, pin, restart и hide. По API панель
+держится до hide или потери фокуса игры. Для показа необходимы актуальные
+данные, свободная назначенная клавиша и игра на переднем плане. Перезапуск
+упражнения возможен только в тренировке с известным счётом миньонов.
+Недоступное действие возвращает control_disabled, неверное — invalid_value.
+
 ОВЕРЛЕИ И ПРОФИЛИ ПОЗИЦИЙ (3.0.14)
 Откройте menu_overlays. Модель overlays сохраняет прежние ключи и добавляет
 settings и visible. В visible указана фактическая видимость отдельных окон

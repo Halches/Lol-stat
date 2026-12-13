@@ -89,6 +89,11 @@ def scoreboard_key():
     return IS_WIN and user.GetAsyncKeyState(0x09) < 0 and user.GetAsyncKeyState(0x12) >= 0
 
 
+def detail_key(code):
+    return bool(code and IS_WIN and user.GetAsyncKeyState(code) < 0
+                and all(user.GetAsyncKeyState(k) >= 0 for k in (0x12, 0x11, 0x10)))
+
+
 def primary_mouse_down():
     if not IS_WIN:
         return False

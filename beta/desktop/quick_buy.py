@@ -194,15 +194,17 @@ class QuickBuyReader:
         self.executor.shutdown(wait=False, cancel_futures=True)
 
 
-def remaining_price(item_id, owned, items):
+def remaining_price(item_id, owned, items, *, credited=None):
     """Credit each actually owned recipe component at most once."""
     from collections import Counter
     bag = Counter(map(str, owned))
+    consumed = []
     def cost(key, path=(), component=False):
         if key in path:
             raise ValueError("Cyclic recipe")
         if component and bag[key]:
             bag[key] -= 1
+            consumed.append(key)
             return 0
         item = items.get(key, {})
         total = item.get("g", (item.get("gold") or {}).get("total"))
@@ -216,6 +218,9 @@ def remaining_price(item_id, owned, items):
             raise ValueError("Invalid component prices")
         return total-child_total+sum(cost(str(k), (*path,key), True) for k in parts)
     try:
-        return cost(str(item_id))
+        result = cost(str(item_id))
+        if credited is not None:
+            credited.extend(consumed)
+        return result
     except (ValueError, TypeError):
         return None

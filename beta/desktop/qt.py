@@ -10,6 +10,9 @@ from PySide6.QtWidgets import (
     QLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget,
 )
 
+from desktop.auto_import import AutoImport
+from desktop.coach import CoachPage
+from desktop.rune_guard import RuneGuard
 from artwork import Artwork, DraftHero, loadout_catalog
 from automation import AutomationServer, main as automation_main
 from build_choice import BuildChoice
@@ -52,6 +55,7 @@ HOME_PAGES = {
     "champions": "Чемпионы",
     "overlays": "Оверлеи",
     "builds": "Сборки",
+    "coach": "Тренер",
     "formulas": "Формулы",
     "assistant": "Голосовой помощник",
     "settings": "Настройки",
@@ -89,6 +93,8 @@ class Window(QWidget):
             self.settings = QSettings(self.smoke_settings.filePath("settings.ini"), QSettings.Format.IniFormat)
         else:
             self.settings = QSettings("LoL Helper", "Closed Beta")
+        self.auto_import = AutoImport(self)
+        self.companion.rune_guard = RuneGuard()
         self.formulas = FormulaHost(self)
         self.assistant = Assistant(self.settings, self.companion, self,
                                    running="--probe" not in sys.argv and "--smoke" not in sys.argv)
@@ -103,6 +109,7 @@ class Window(QWidget):
         self.flow_generation = None
         self.choice = None
         self.draft_build = None
+        self.applied_build = self.pending_build = None
         self.match_build = None
         self.preview_job = None
         self.preview_options = {}
@@ -225,6 +232,7 @@ class Window(QWidget):
         self.dashboard.builds.clicked.connect(lambda: self.show_home_page("builds"))
         self.dashboard.voice.clicked.connect(self.test_connection_voice)
         self.match_history = MatchList(self.artwork, self.open_match_review)
+        self.coach = CoachPage(self)
         self.champions_page = ChampionsPage(self.artwork, self.open_champion_history)
         self.overlays_page = QWidget()
         self.overlays_page.setMaximumWidth(740)
@@ -248,7 +256,7 @@ class Window(QWidget):
         self.formulas.page = self.formulas_page
         self.home_views = {"overview": self.dashboard, "history": self.match_history, "builds": self.build_page,
                            "champions": self.champions_page, "overlays": self.overlays_page,
-                           "assistant": self.assistant_page, "formulas": self.formulas_page,
+                           "assistant": self.assistant_page, "formulas": self.formulas_page, "coach": self.coach,
                            "settings": self.settings_page.parentWidget(), "updates": self.updates_page}
         for key, view in self.home_views.items():
             if key != "settings":
@@ -322,6 +330,7 @@ class Window(QWidget):
         self.import_actions.addWidget(self.import_button)
         self.import_actions.addWidget(self.spell_button)
         build_contents.addLayout(self.import_actions)
+        self.draft_import_slot = self.slot(build_contents)
         self.import_hint = label("", "caption", wrap=True)
         build_contents.addWidget(self.import_hint)
         self.build_home = main_column
@@ -330,6 +339,7 @@ class Window(QWidget):
         self.arrange_build(wide=True)
         self.draft_screen = DraftScreen(self.artwork, self.set_draft_tab, self.set_draft_role)
         self.artwork.changed.connect(self.draft_screen.paint_artwork)
+        self.draft_screen.notice_slot.addWidget(self.auto_import.warning)
         self.draft_screen.hide()
         layout.addWidget(self.draft_screen, 1)
 
@@ -360,6 +370,8 @@ class Window(QWidget):
             self.timer.timeout.connect(self.poll)
             self.timer.start(225)
         self.automation = AutomationServer(self)
+        self.auto_import.register(self.automation)
+        self.coach.register(self.automation)
         QApplication.instance().focusChanged.connect(self.reveal_focused_control)
         for page, control in self.nav_buttons.items():
             self.automation.add(f"menu_{page}", HOME_PAGES[page], control, "button")
@@ -470,6 +482,14 @@ class Window(QWidget):
             if self.assistant.flag("assistant/enabled", False):
                 data["advice"] = {"title": "Подсказка", "lines": [self.assistant.text_message]}
         data["build"] = self.match_build if current and self.live_feed.build_session == session else None
+        self.overlays.tools.observe(session if playing else None, self.snapshot.get("queueId"),
+                                    self.live_feed.raw_snapshot if current else None, data, self.overlays.preferences_model,
+                                    self.snapshot.get("comparisonPoints"))
+        if current and "advice" not in data and self.overlays.tools.available:
+            tools = self.overlays.tools
+            recent = next((item for item in tools.log if "к медиане" in item["text"] and 0 <= tools.now - item["sec"] < 8), None)
+            if recent:
+                data["advice"] = dict(title="Личная норма", lines=[recent["text"]])
         self.overlays.update_match(playing, data)
 
     @staticmethod
@@ -580,7 +600,7 @@ class Window(QWidget):
     def place_overlay_preferences(self):
         target = self.overlays_page_layout if self.home_active and self.home_page == "overlays" else self.settings_panel.layout()
         if self.overlays.preferences.parentWidget() is not target.parentWidget():
-            target.insertWidget(0, self.overlays.preferences)
+            target.insertWidget(0 if target is self.overlays_page_layout else 1, self.overlays.preferences)
         self.overlays.preferences.show()
 
     def toggle_navigation(self):
@@ -764,6 +784,8 @@ class Window(QWidget):
         if active == self.draft_active:
             return
         self.draft_active = active
+        (self.draft_import_slot if active else self.home_import_slot).addWidget(self.auto_import.bar)
+        self.auto_import.bar.show()
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded if active else Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.hero.setVisible(not active)
         self.settings_panel.setVisible(not active)
@@ -899,6 +921,8 @@ class Window(QWidget):
         settings_panel.setMaximumWidth(694)
         contents.setContentsMargins(17, 15, 17, 16)
         contents.setSpacing(12)
+        self.home_import_slot = self.slot(contents)
+        self.home_import_slot.addWidget(self.auto_import.bar)
         contents.addWidget(self.overlays.preferences)
         contents.addWidget(label("Игровые параметры сохраняются сразу при изменении.", "homeSecondary", wrap=True))
         self.settings_advanced = button("Дополнительно · сайт разбора матчей", lambda: None, "tab")
@@ -1175,7 +1199,7 @@ class Window(QWidget):
             combo.setEnabled(self.export_job is None and not self.role_change_pending)
         self.build_source_button.setVisible(can_choose and bool((self.shown_build or {}).get("sourceUrl")))
 
-    def import_build(self, *, spells_only=False):
+    def import_build(self, *, spells_only=False, selected_parts=None, restore=None):
         if (self.export_job is not None or self.role_change_pending
                 or self.snapshot.get("phase") != "draft" or not self.snapshot.get("locked")):
             return
@@ -1183,10 +1207,14 @@ class Window(QWidget):
         focused = button.hasFocus()
         draft_key = self.snapshot.get("draftKey")
         draft_id = draft_key[3] if draft_key else None
-        self.set_notice("Импортируем…", draft_key=draft_key)
+        parts = selected_parts or (("runes",) if restore else ("spells",) if spells_only else ("runes", "items"))
+        self.auto_import.record(parts)
+        self.pending_build = (self.flow_generation, draft_key, self.shown_build) if "items" in parts else None
+        self.set_notice("Автоимпорт…" if selected_parts else "Импортируем…", draft_key=draft_key)
+        extra = {"selected_parts": parts, "restore": restore} if selected_parts or restore else {}
         self.export_job = self.executor.submit_priority(
             0, self.companion.export, draft_key, self.choice, spells_only,
-            revision=(self.shown_build or {}).get("revision", ""),
+            revision=(self.shown_build or {}).get("revision", ""), **extra,
         )
         self.paint_snapshot()
         if focused:
@@ -1227,9 +1255,15 @@ class Window(QWidget):
                 return
             job, self.export_job = self.export_job, None
             try:
-                message = " · ".join(job.result()["results"])
+                report = job.result()
+                if report.get("itemsSaved") and self.pending_build:
+                    self.applied_build = self.pending_build
+                self.auto_import.last = report["results"]
+                message = " · ".join(self.auto_import.last)
             except SOURCE_ERRORS:
                 message = "Клиент LoL временно недоступен."
+                self.auto_import.last = [message]
+            self.pending_build = None
             self.set_notice(message, draft_key=self.notice_draft_key)
             self.paint_draft_action_result()
         if self.job:
@@ -1247,6 +1281,9 @@ class Window(QWidget):
                 self.paint_draft_action_result()
             elif retried or self.snapshot != previous or self.champion_catalog is not self.companion.catalog:
                 self.paint_snapshot()
+        if parts := self.auto_import.ready():
+            self.import_build(selected_parts=parts)
+            return
         self.open_pending_review()
         options = {"home": True, "history_limit": self.match_history.limit}
         if self.connection_retry_pending:
@@ -1262,8 +1299,17 @@ class Window(QWidget):
         if self.notice_draft_key is not None and (not drafting or self.notice_draft_key != self.snapshot.get("draftKey")):
             self.set_notice("")
         self.set_draft_active(drafting)
+        self.auto_import.refresh()
         if drafting:
             roster = self.snapshot.get("draft") or {}
+            goal = self.coach.model.get("goal") or {}
+            key = self.snapshot.get("draftKey")
+            message = ""
+            if (goal and key and [self.snapshot.get("queueId"), key[1]] == goal["group"]
+                    and len(goal["games"]) < 5 and roster.get("profileConfirmed")):
+                message = self.coach.progress.text()
+            self.draft_screen.goal.setVisible(bool(message))
+            self.draft_screen.goal.setText(message)
             self.draft_screen.update_roster(roster)
             self.update_draft_layout()
             can_change_role = (bool(roster.get("gameId")) and not self.snapshot.get("draftInterrupted")
@@ -1281,6 +1327,8 @@ class Window(QWidget):
             self.update_home_status()
             self.latest_match = self.snapshot.get("latestMatch")
             profile = self.snapshot.get("homeProfile") or {}
+            account = (getattr(self.companion, "home_profile", None) or {}).get("_accountKey")
+            self.coach.populate(profile, account if isinstance(account, str) else None)
             self.dashboard.populate(profile, connection_view(self.snapshot))
             self.dashboard.retry.setEnabled(not self.connection_retry_pending and not self.connection_retry_running
                                             and self.export_job is None
@@ -1300,6 +1348,8 @@ class Window(QWidget):
                 or draft_key is None and phase not in {"game", "ended"}):
             self.flow_generation, self.draft_key = generation, draft_key
             self.choice = self.draft_build = None
+        if self.applied_build and (self.applied_build[0] != generation or phase not in DRAFT_PHASES | {"game"}):
+            self.applied_build = None
         choice = self.preview_choice if home else self.choice
         if options and choice not in options:
             choice = next(iter(options))
@@ -1312,7 +1362,9 @@ class Window(QWidget):
             self.draft_build = build
         self.match_build = None
         if phase == "game" and draft_key is not None:
-            if self.draft_build is None:
+            if self.applied_build and self.applied_build[:2] == (generation, draft_key):
+                self.draft_build = self.applied_build[2]
+            elif self.draft_build is None:
                 self.draft_build = build
             self.match_build = build = self.draft_build
         self.live_feed.build = self.match_build

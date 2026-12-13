@@ -20,6 +20,7 @@ else:
 from overlay_samples import SampleCard, ScoreboardDecoration
 from overlay_tab import TabFrameFinder
 from overlay_preferences import OverlayPreferences
+from desktop.match_tools import MatchTools
 from overlay_themes import DEFAULT_THEME, MAX_SCALE, MIN_SCALE, THEMES, ThemePanel, asset_folder
 from palette import FG, LINE_STRONG
 from widgets import icon_label, label, panel
@@ -265,6 +266,8 @@ class OverlayCard(OverlaySurface):
 
     def mousePressEvent(self, event):
         if self.editing and event.button() == Qt.MouseButton.LeftButton:
+            if hasattr(self, "before_drag"):
+                self.before_drag(self)
             self.drag_offset = native.cursor() - QPoint(*native.geometry(self)[:2])
             event.accept()
         else:
@@ -382,6 +385,15 @@ class OverlayControls(QObject):
         self.samples = {}
         self.tab_finder = TabFrameFinder()
         self.scoreboard = ScoreboardSurface(artwork)
+        self.tools = MatchTools()
+        self.detail_card = SampleCard(artwork, catalog, kind="metrics")
+        self.detail = OverlaySurface("Сводка матча", self.detail_card)
+        self.detail.set_interactive(False)
+        self.detail_content = None
+        self.previous_keys = set()
+        self.pinned = False
+        self.requested_view = None
+        self.diagnosis = "Ожидаем игру."
         indicator = self.indicator_skin = ThemePanel()
         contents = QVBoxLayout(indicator)
         contents.setContentsMargins(11, 5, 11, 5)
@@ -390,6 +402,7 @@ class OverlayControls(QObject):
         self.preview_indicator.set_interactive(False)
 
         self.preferences, desktop_layout = panel()
+        self.preferences.installEventFilter(self)
         desktop_layout.addWidget(label("Оверлеи", "section"))
         desktop_layout.addWidget(label("В игре удерживайте Alt, чтобы открыть настройки или переместить карточку.", "caption", wrap=True))
         self.desktop_theme = QComboBox()
@@ -492,6 +505,7 @@ class OverlayControls(QObject):
                 drawer_checkboxes.addWidget(label("Только демонстрация", "captionStrong"))
             if not spec.attached:
                 self.cards[spec.key] = OverlayCard(spec, settings, artwork, catalog)
+                self.cards[spec.key].before_drag = self.preferences_model.remember_move
             title = f"{spec.title} · демо" if spec.preview_only else spec.title
             desktop_toggle = QCheckBox(title)
             game_toggle = QCheckBox(title)
@@ -659,11 +673,105 @@ class OverlayControls(QObject):
             self.timer.stop()
         self.sync()
 
+    def eventFilter(self, watched, event):
+        if watched is self.preferences and event.type() in (QEvent.Type.Show, QEvent.Type.Resize, QEvent.Type.LayoutRequest):
+            height = watched.layout().totalHeightForWidth(watched.width())
+            if height > 0 and watched.minimumHeight() != height:
+                watched.setMinimumHeight(height)
+        return super().eventFilter(watched, event)
+
+    def command(self, action):
+        prefs = self.preferences_model
+        if action == "hide":
+            self.requested_view = None
+            self.pinned = False
+        elif not self.match_active or self.previewing or not self.tools.available or not foreground_game():
+            return False
+        elif action == "restart":
+            if self.tools.queue != 3140 or not self.tools.plan or self.tools.score is None:
+                return False
+            self.tools.restart()
+        else:
+            key = {"guide": prefs.guide, "history": prefs.history, "pin": prefs.sticky}[action].currentData()
+            if not key or key in prefs.conflicts:
+                return False
+            self.requested_view = None if action == "pin" else action
+            self.pinned = action == "pin"
+        self.sync()
+        return True
+
+    def details_state(self):
+        return dict(status=self.diagnosis, log=list(self.tools.log), guide=self.tools.guide, exercise=self.tools.plan,
+                    pinned=self.pinned, visible=self.detail.isVisible(), card=self.detail_content if self.detail.isVisible() else None)
+
+    def show_details(self, area, foreground, tab):
+        prefs, tools = self.preferences_model, self.tools
+        showing = foreground and self.match_active and not self.previewing and tools.available
+        if not showing:
+            self.requested_view = None
+        keys = {w.currentData() for w in prefs.keys if showing and w.currentData() not in prefs.conflicts
+                and native.detail_key(w.currentData())}
+        if self.requested_view:
+            binding = prefs.guide if self.requested_view == "guide" else prefs.history
+            if binding.currentData() and binding.currentData() not in prefs.conflicts:
+                keys.add(binding.currentData())
+            else:
+                self.requested_view = None
+        pressed = keys - self.previous_keys
+        self.previous_keys = keys
+        if not showing or not prefs.sticky.currentData() or prefs.sticky.currentData() in prefs.conflicts:
+            self.pinned = False
+        if prefs.sticky.currentData() in pressed:
+            self.requested_view = None
+            self.pinned = not self.pinned
+        if prefs.reset.currentData() in pressed and prefs.training_goal.currentData():
+            tools.restart()
+        content = None
+        if showing:
+            if prefs.history.currentData() in keys:
+                content = tools.history()
+            elif prefs.guide.currentData() in keys:
+                content = tools.guide or dict(title="Справка", lines=["Загрузка умений…" if tools.job else
+                                                                    "Нет данных текущего патча."])
+            elif self.pinned:
+                lines = []
+                for name in ("metrics", "lane", "purchase", "tab"):
+                    if self.desktop[name].isChecked() and self.match_contents.get(name):
+                        card = self.match_contents[name]
+                        lines.append(card["title"]+" · "+" · ".join(card["lines"][:2]))
+                content = dict(title="Сводка матча", lines=lines or ["Нет доступных показателей"])
+            elif not tab:
+                content = tools.exercise()
+        if content:
+            if self.detail_content != content:
+                self.detail_content = content
+                self.detail_card.set_content(content)
+            scale = min(self.scale_percent/100, area.height()/self.detail.devicePixelRatioF() /
+                        max(1, 58+23*len(self.detail_card.live_lines)))
+            if self.detail_card.scale != scale or self.detail_card.theme != THEMES[self.theme_id]:
+                self.detail_card.set_appearance(THEMES[self.theme_id], scale)
+            self.detail.present(area, (.015, .055) if not tab else (.005, .12))
+        else:
+            self.detail.hide()
+        unsupported = tools.queue and tools.queue not in (420, 440, 3140)
+        if unsupported:
+            status = f"Очередь {tools.queue} не поддерживается. Доступны Solo/Duo, Flex и тренировка."
+        elif not self.match_active:
+            status = "Ожидаем матч. Доступны Solo/Duo, Flex и одиночная тренировка."
+        elif not tools.available:
+            status = "Матч найден. Ждём актуальные данные игры."
+        else:
+            available = [self.desktop[k].text() for k, card in self.match_contents.items() if card and k in self.desktop and self.desktop[k].isChecked()]
+            status = ("Игра активна." if foreground else "Переключитесь в окно игры.") + " Доступны " + (", ".join(available) or "только команды просмотра")
+        if status != self.diagnosis:
+            self.diagnosis = status
+            prefs.diagnostic.setText(status)
+
     def sync(self):
         bounds = foreground_game() if self.timer.isActive() else None
         area = native.overlay_area(bounds) if bounds else None
         has_area = area is not None and not area.isEmpty()
-        editing = has_area and native.overlay_edit_key()
+        editing = has_area and native.overlay_edit_key() and (self.previewing or not self.preferences_model.safe_mode.isChecked())
         raise_drawer = editing and not self.editing
         if editing != self.editing:
             if not editing:
@@ -672,6 +780,7 @@ class OverlayControls(QObject):
             self.timer.setInterval(25 if editing else 75)
         tab_key_down = native.scoreboard_key()
         prefs = self.preferences_model
+        self.show_details(area, has_area, tab_key_down)
         for key, card in self.cards.items():
             visible = has_area and (self.match_active or self.previewing) and card.content is not None and self.desktop[key].isChecked()
             if key == "metrics":
@@ -682,7 +791,10 @@ class OverlayControls(QObject):
             card.set_editing(editing and visible)
             if visible:
                 was_visible = card.isVisible()
-                card.present_card(area)
+                if key == "objectives" and prefs.safe_mode.isChecked() and not self.previewing:
+                    card.present(area, (.985, .62))
+                else:
+                    card.present_card(area)
                 raise_drawer |= editing and not was_visible and card.isVisible()
             else:
                 card.hide()
@@ -753,13 +865,15 @@ class OverlayControls(QObject):
                 self.last_probe = result
 
     def visible(self):
-        return any(card.isVisible() for card in self.cards.values()) or self.scoreboard.isVisible()
+        return self.detail.isVisible() or any(card.isVisible() for card in self.cards.values()) or self.scoreboard.isVisible()
 
     def close(self):
         self.timer.stop()
         for card in self.cards.values():
             card.finish_drag()
             card.close()
+        self.tools.close()
+        self.detail.close()
         self.drawer.close()
         self.preview_indicator.close()
         self.scoreboard.close()

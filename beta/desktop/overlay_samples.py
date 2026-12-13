@@ -112,6 +112,8 @@ class SampleCard(QWidget):
                     width, height = 235, 100 if self.compact else (190 if rank else 160)
                 if self.kind == "objectives" and self.live_content["visual"].get("alert"):
                     width, height = 235, 54
+                if self.kind == "purchase" and self.live_content["visual"].get("components"):
+                    height += 21
                 if self.kind == "standings":
                     height = 39 + 30 * len(self.live_content["visual"]["rows"])
             else:
@@ -277,6 +279,8 @@ class SampleCard(QWidget):
         text(painter, label, (60, 25, 60, 22), 12, MUTED)
         amount = f"Ещё {money(data['price'])}" if data["price"] else "Хватает"
         text(painter, amount, (120, 24, 103, 23), 16, GOLD if data["price"] else GOOD, Qt.AlignmentFlag.AlignRight)
+        if data.get("components"):
+            text(painter, fitted("Есть · " + ", ".join(data["components"]), 211, 12), (11, 59, 213, 21), 12, MUTED)
         painter.fillRect(QRectF(60, 51, 163, 4), alpha(FOREGROUND, 40))
         painter.fillRect(QRectF(60, 51, 163 * data["progress"], 4), GOLD if data["price"] else GOOD)
 

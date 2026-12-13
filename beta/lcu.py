@@ -164,6 +164,7 @@ class LCU:
             out.append({'win': bool(st.get('win')), 'champ': p.get('championId'), 'k': st.get('kills', 0), 'd': st.get('deaths', 0),
                         'a': st.get('assists', 0), 'q': g.get('queueId'), 't': g.get('gameCreation', 0),
                         'lane': ((p.get('timeline') or {}).get('lane') or ''), 'role': ((p.get('timeline') or {}).get('role') or ''),
+                        'remake': bool(st.get('gameEndedInEarlySurrender')), 'visionScore': st.get('visionScore'),
                         'gid': g.get('gameId'), 'dur': g.get('gameDuration') or 0,
                         'cs': st.get('totalMinionsKilled', 0) + st.get('neutralMinionsKilled', 0),
                         'dmg': st.get('totalDamageDealtToChampions', 0), 'vis': st.get('visionScore', 0), 'gold': st.get('goldEarned', 0),

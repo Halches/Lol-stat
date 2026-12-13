@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from core import ladder
+from desktop.coach_data import position
 
 
 QUEUES = {"solo": 420, "flex": 440}
@@ -158,6 +159,8 @@ def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZ
             "id": f"EUW1_{row['gid']}", "champion": catalog["names"].get(champion, champion),
             "portrait": champion, "assetVersion": catalog["patch"], "win": row.get("win"),
             "kda": [row.get(stat) for stat in ("k", "d", "a")], "playedAt": started_at(row),
+            "position": position({"timeline": {"lane": row.get("lane"), "role": row.get("role")}}),
+            "remake": bool(row.get("remake")), "vision": row.get("visionScore"),
             "queue": row.get("q"), "duration": row.get("dur"), "cs": row.get("cs"), "damage": row.get("dmg"),
         })
     start = rank_season_start(now)
