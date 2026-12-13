@@ -91,10 +91,13 @@ sec, start, end измеряются в секундах. Время матча 
 матчей и матча по выбору. В модели draft доступны personal, versus,
 comparisonPoints, composition и данные меток в allies[].profile.tags.
 
-ТЕМП ИГРЫ (3.0.18)
-В разделе «Оверлеи» доступен общий переключатель overlay_tempo_view.
-Значение classic сохраняет прежний вид. По умолчанию используется classic.
-Значение strip закрепляет полосу, table закрепляет таблицу. При adaptive
+ТЕМП ИГРЫ (3.0.19)
+В «Оверлеях» в разделе «Во время матча» доступен список overlay_tempo_view.
+Значение table по умолчанию показывает развёрнутую таблицу без удержания
+Tab. Нажатие и отпускание Tab и флажок overlay_compact её не сворачивают.
+Это начальный вид и для прежних профилей, если вид ещё не был сохранён.
+Выбранный ранее вид и отключение карточки overlay_metrics сохраняются.
+Значение classic сохраняет классический вид, strip закрепляет полосу. При adaptive
 полоса превращается в таблицу во время удержания Tab. Выбор вида не меняет
 профиль, положение, горячие клавиши и видимость карточек. overlay_compact
 скрывает подписи под значениями полосы до нажатия Tab. В настройках под «Золотом» понимаются только
@@ -108,7 +111,7 @@ comparisonPoints, composition и данные меток в allies[].profile.tag
 {"method":"select","control":"overlay_tempo_view","value":"adaptive"}
 {"method":"set","control":"overlay_tempo_sample","value":true}
 {"method":"read","model":"overlays"}
-{"method":"select","control":"overlay_tempo_view","value":"classic"}
+{"method":"select","control":"overlay_tempo_view","value":"table"}
 
 overlay_tempo_sample показывает вариант для Tab только в примерах
 приложения при adaptive. Флажок сбрасывается при смене вида или закрытии
