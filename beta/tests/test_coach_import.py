@@ -2,13 +2,13 @@
 import time
 from pathlib import Path
 from concurrent.futures import Future
-import overlays
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import Mock, patch
 
 import test_build_reliability as reliability
 import test_connection_ux as ux
+from test_desktop_audit import overlays
 from desktop.coach_data import review, eligible, insights, evaluate_goal
 from desktop.match_tools import MatchTools, reference
 from desktop.rune_guard import RuneGuard
