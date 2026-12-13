@@ -6,10 +6,11 @@ from functools import lru_cache
 from html import unescape
 from math import sqrt
 from urllib.parse import quote, unquote, urlencode
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 import core
 import rune_catalog
+from response_limits import CATALOG_BYTES, parse_json, read_limited, urlopen
 from rank_labels import TIER_RU
 
 
@@ -32,7 +33,10 @@ SOURCE_ERRORS = (OSError, ValueError, TypeError, KeyError, AttributeError, Index
 def read_json(url):
     request = Request(url, headers={"User-Agent": "LoL Helper Beta (public tournament builds)"})
     with urlopen(request, timeout=4) as response:
-        return json.load(response)
+        data = parse_json(read_limited(response, CATALOG_BYTES))
+    if not isinstance(data, (dict, list)):
+        raise ValueError("Неверная структура источника сборок")
+    return data
 
 
 @lru_cache(maxsize=2)
@@ -68,15 +72,18 @@ def otp_url(champion, role):
 def specialist_build_data(catalog, champion, role, cid):
     request = Request(otp_url(champion, role), headers={"User-Agent": "LoL Helper Beta"})
     with urlopen(request, timeout=4) as response:
-        page = response.read(4_000_000).decode("utf-8")
+        page = read_limited(response, 4_000_000).decode("utf-8")
     snapshot = re.search(r'<script type="qwik/json">(.+?)</script>', page, re.DOTALL)
     if not snapshot:
         return None
-    objects = json.loads(snapshot[1])["objs"]
+    objects = parse_json(snapshot[1])["objs"]
 
     # Resolve only the rendered page's build payload and selected filters.
+    budget = 100_000
     def value(ref, depth=0):
-        if depth > 10:
+        nonlocal budget
+        budget -= 1
+        if depth > 10 or budget < 0:
             raise ValueError("Unexpected build page structure")
         element = objects[int(ref, 36)]
         if isinstance(element, dict):
@@ -300,8 +307,8 @@ def linked_pro_account(profile):
     request = Request(profile, headers={"User-Agent": "LoL Helper Beta (public pro profile link)"})
     try:
         with urlopen(request, timeout=2) as response:
-            page = response.read(1_000_000).decode("utf-8")
-    except (OSError, UnicodeError):
+            page = read_limited(response, 1_000_000).decode("utf-8")
+    except (OSError, ValueError):
         return None
     # This link belongs to the profile's Current Rank card.
     link = re.search(r'<a\s+href="(?:https:)?//(?:www\.)?op\.gg/(?:lol/)?summoners/euw/([^"/?]+)"[^>]*class="--opgg"', page)

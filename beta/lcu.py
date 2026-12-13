@@ -1,32 +1,105 @@
 # Связь с клиентом LoL (LCU) и с игрой (Live Client Data). Только чтение, кроме импорта рун, заклинаний и наборов предметов.
-import base64, json, os, re, ssl, subprocess, urllib.parse, urllib.request
+import base64, json, os, re, ssl, subprocess, urllib.error, urllib.parse
+from http.client import HTTPSConnection
+from pathlib import Path
 import uuid
 from match_history import history_match
 import profile_ranks
 import rune_catalog
+from response_limits import IMAGE_BYTES, parse_json, read_limited
+from riot_ca import RIOT_CA
 
-CTX = ssl.create_default_context()
+# Корень Riot старого формата X.509 v1. Без системного набора CA и без изменений
+# доверия в Windows. Имя в сертификате клиента не обязано содержать IP-адрес.
+CTX = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
 CTX.check_hostname = False
-CTX.verify_mode = ssl.CERT_NONE   # у клиента и игры самоподписанный сертификат riotgames на 127.0.0.1
-LOCAL_CLIENT = urllib.request.build_opener(urllib.request.ProxyHandler({}), urllib.request.HTTPSHandler(context=CTX))
+CTX.load_verify_locations(cadata=RIOT_CA)
+LOCAL_IP = "127.0.0.1"
+LIVE_URL = "https://127.0.0.1:2999/liveclientdata/allgamedata"
+LCU_BYTES = 16_000_000
+LIVE_BYTES = 2_000_000
+WRITES = {
+    "PATCH": r"/lol-champ-select/v1/session/my-selection",
+    "POST": r"/lol-perks/v1/pages",
+    "PUT": r"/lol-perks/v1/(?:pages/[0-9]+|currentpage)|/lol-item-sets/v1/item-sets/[0-9]+/sets",
+}
 
 
-def _req(url, method='GET', body=None, auth=None, timeout=2):
-    data = json.dumps(body).encode() if body is not None else None
-    r = urllib.request.Request(url, data=data, method=method)
-    r.add_header('Accept', 'application/json')
-    if data is not None: r.add_header('Content-Type', 'application/json')
-    if auth: r.add_header('Authorization', 'Basic ' + base64.b64encode(f'riot:{auth}'.encode()).decode())
-    with LOCAL_CLIENT.open(r, timeout=timeout) as f:
-        raw = f.read()
-        if f.headers.get_content_type().startswith('image/'): return raw
-        return json.loads(raw) if raw else None
+def _valid_credentials(port, token):
+    return bool(isinstance(port, str) and re.fullmatch("[1-9][0-9]{0,4}", port)
+                and 0 < int(port) <= 65535 and int(port) != 2999
+                and isinstance(token, str) and re.fullmatch(r"[-a-zA-Z0-9_+=/.]{1,512}", token))
+
+
+def _command_credentials(output):
+    # Пара должна принадлежать одному процессу. Не склеиваем строки разных сеансов.
+    pairs = set()
+    for line in output.splitlines():
+        ports = re.findall(r'(?:^|\s)"?--app-port=([^\s"]+)"?(?=\s|$)', line)
+        tokens = re.findall(r'(?:^|\s)"?--remoting-auth-token=([^\s"]+)"?(?=\s|$)', line)
+        if len(ports) == len(tokens) == 1 and _valid_credentials(ports[0], tokens[0]):
+            pairs.add((ports[0], tokens[0]))
+    if len(pairs) > 1:
+        raise ValueError("Найдено несколько клиентов")
+    return next(iter(pairs), None)
+
+
+def _lock_credentials(path):
+    with path.open("rb") as stream:
+        fields = read_limited(stream, 2048).decode("ascii").rstrip("\r\n").split(":")
+    if (len(fields) == 5 and fields[0] == "LeagueClient" and re.fullmatch("[1-9][0-9]{0,9}", fields[1])
+            and fields[4] == "https" and _valid_credentials(fields[2], fields[3])):
+        return fields[2], fields[3]
+    return None
+
+
+def _req(url, method='GET', body=None, auth=None, timeout=2, *, current=None):
+    match = re.fullmatch(r"https://127\.0\.0\.1:([1-9][0-9]{0,4})(/[\x21-\x7e]+)", url)
+    if not match:
+        raise ValueError("Недопустимый адрес клиента")
+    port, path = match.groups()
+    live = url == LIVE_URL
+    if live:
+        if auth is not None or method != "GET" or body is not None:
+            raise ValueError("Live доступен только для чтения без авторизации")
+    elif (not _valid_credentials(port, auth) or not path.startswith(("/lol-", "/riotclient/", "/player-account/"))
+          or "\\" in path or "#" in path or ".." in path.split("?", 1)[0]
+          or (method == "GET" and body is not None)
+          or (method != "GET" and (body is None or not re.fullmatch(WRITES.get(method, ""), path)))):
+        raise ValueError("Недопустимый запрос к клиенту")
+
+    data = json.dumps(body, allow_nan=False).encode() if body is not None else None
+    # HTTPSConnection не использует системный прокси и не следует перенаправлениям.
+    connection = HTTPSConnection(LOCAL_IP, int(port), timeout=timeout, context=CTX)
+    try:
+        connection.connect()
+        connection.auto_open = False
+        if connection.sock.getpeername() != (LOCAL_IP, int(port)) or (current and not current()):
+            raise ConnectionError("Адрес клиента не подтверждён")
+        headers = {"Accept": "application/json"}
+        if data is not None:
+            headers["Content-Type"] = "application/json"
+        if not live:
+            headers["Authorization"] = "Basic " + base64.b64encode(f"riot:{auth}".encode()).decode()
+        connection.request(method, path, data, headers)
+        with connection.getresponse() as response:
+            if current and not current():
+                raise ConnectionError("Подключение к клиенту изменилось")
+            if not 200 <= response.status < 300:
+                raise urllib.error.HTTPError(None, response.status, "Запрос клиента отклонён", {}, None)
+            if not live and response.headers.get_content_type().startswith("image/"):
+                return read_limited(response, IMAGE_BYTES)
+            raw = read_limited(response, LIVE_BYTES if live else LCU_BYTES)
+            return parse_json(raw) if raw else None
+    finally:
+        connection.close()
 
 
 def live_data():
     """Снимок текущей игры или None, если данные недоступны."""
     try:
-        return _req('https://127.0.0.1:2999/liveclientdata/allgamedata', timeout=1)
+        snapshot = _req(LIVE_URL, timeout=1)
+        return snapshot if isinstance(snapshot, dict) else None
     except Exception:
         return None
 
@@ -41,47 +114,62 @@ class LCU:
 
     def find(self):
         """Порт и пароль клиента: из командной строки LeagueClientUx, иначе из lockfile."""
+        self.port = self.token = None
         if os.name == 'nt':
             try:
-                out = subprocess.run(['powershell', '-NoProfile', '-Command',
-                                      "Get-CimInstance Win32_Process -Filter \"name='LeagueClientUx.exe'\" | Select -Expand CommandLine"],
-                                     capture_output=True, text=True, timeout=8, creationflags=NOWIN).stdout
-                p, t = re.search(r'--app-port=(\d+)', out), re.search(r'--remoting-auth-token=([\w-]+)', out)
-                if p and t:
-                    self.port, self.token = p.group(1), t.group(1); return True
-            except Exception:
+                shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+                out = subprocess.run([str(shell), "-NoProfile", "-NonInteractive", "-Command",
+                                      "Get-CimInstance Win32_Process -Filter \"name='LeagueClientUx.exe'\" | Select-Object -ExpandProperty CommandLine"],
+                                     capture_output=True, text=True, errors="replace", timeout=8, check=True,
+                                     creationflags=NOWIN).stdout
+                if credentials := _command_credentials(out):
+                    self.port, self.token = credentials
+                    return True
+            except ValueError:
+                return False
+            except (OSError, subprocess.SubprocessError, KeyError):
                 pass
+        pairs = set()
         for d in (r'C:\Riot Games\League of Legends', r'D:\Riot Games\League of Legends', os.path.expanduser('~/Riot Games/League of Legends')):
             try:
-                parts = open(os.path.join(d, 'lockfile')).read().split(':')
-                self.port, self.token = parts[2], parts[3]; return True
-            except Exception:
+                if credentials := _lock_credentials(Path(d) / "lockfile"):
+                    pairs.add(credentials)
+            except (OSError, ValueError):
                 pass
-        self.port = self.token = None
+        if len(pairs) == 1:
+            self.port, self.token = pairs.pop()
+            return True
         return False
 
     def call(self, path, method='GET', body=None):
-        if not self.port and not self.find():
+        if not self.port and (method != 'GET' or not self.find()):
             self.last_error = 'клиент недоступен'
             if method != 'GET':
                 raise ConnectionError(self.last_error)
             return None
+        port, token = self.port, self.token
+
+        def current():
+            return (self.port, self.token) == (port, token)
+
         try:
-            return _req(f'https://127.0.0.1:{self.port}{path}', method, body, self.token, timeout=2 if method == 'GET' else 10)
+            if not _valid_credentials(port, token) or not path.startswith("/"):
+                raise ValueError("Не подтверждено подключение к клиенту")
+            return _req(f'https://127.0.0.1:{port}{path}', method, body, token,
+                        timeout=2 if method == 'GET' else 10, current=current)
         except urllib.error.HTTPError as e:
-            try: msg = json.loads(e.read() or b'{}').get('message', '')
-            except Exception: msg = ''
-            self.last_error = f'{method} {path.split("?")[0]}: {e.code} {msg}'.strip()
-            if e.code == 401:
+            self.last_error = f'Клиент отклонил запрос (HTTP {e.code})'
+            if e.code == 401 and current():
                 # После перезапуска клиента порт иногда сохраняется, а авторизация меняется.
                 # Повторно ищем клиент только при следующем обращении. Запись не повторяем.
                 self.port = self.token = None
             if e.code == 404 and method == 'GET': return None
             raise
         except Exception as e:
-            self.port = None   # клиент перезапустили: найдём заново
+            if current():
+                self.port = self.token = None   # клиент перезапустили: найдём заново
+            self.last_error = f'Не подтверждено подключение к клиенту ({type(e).__name__})'
             if method != 'GET':
-                self.last_error = f'{method} {path}: {type(e).__name__} {e}'
                 raise
             return None
 

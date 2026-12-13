@@ -487,6 +487,7 @@ tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,trans
       <div class="coach-head"><h2>Тренер</h2><div class="muted" id="coachscope"></div></div>
       <div id="coachoff" class="coachoff" hidden></div>
       <div id="coachon">
+        <div class="legend"><span>Нажатие на быстрый вопрос сразу отправит его в Claude со статистикой выбранных игр.</span></div>
         <div class="quick" id="quick">
           <button>Почему я проигрываю?</button>
           <button>Разбери мои последние 10 игр</button>
@@ -497,10 +498,10 @@ tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,trans
         <div class="chat" id="chat"></div>
         <form class="ask" id="askform">
           <label for="askq" class="vh">Вопрос тренеру</label>
-          <textarea id="askq" rows="2" placeholder="Спроси про свою статистику, чемпионов, линию, смерти…"></textarea>
+          <textarea id="askq" rows="2" maxlength="4000" placeholder="Спроси про свою статистику, чемпионов, линию, смерти…"></textarea>
           <div class="askbtns"><button type="button" id="askstop" hidden>Стоп</button><button type="button" id="askclear">Очистить</button><button type="submit" id="asksend">Спросить</button></div>
         </form>
-        <div class="legend"><span>Тренер видит статистику выбранной выборки: игрок, очередь и ползунок наверху. Запросы идут через твой аккаунт Claude.</span></div>
+        <div class="legend"><span>По кнопке или Enter Claude получит вопрос, историю этого чата, сведения о ролях и чемпионах, статистику выборки и результаты до 15 последних игр. Не пиши личные данные.</span></div>
       </div>
     </div>
   </section>
@@ -640,7 +641,7 @@ tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,trans
   <section id="gamesec">
     <h2>Игры</h2>
     <div class="muted" style="font-size:12px">Нажми на игру, чтобы открыть разбор: ход игры по золоту, плюсы и минусы, состав и предметы. Внутри есть кнопки «Сравнить» и «Ссылка на игру».</div>
-    <div class="gsearch"><label for="gsearch" class="vh">Поиск игр</label><input id="gsearch" type="search" placeholder="Поиск: твой чемпион, оппонент или любой чемпион в игре, ник" autocomplete="off"><span class="muted" id="gcount"></span></div>
+    <div class="gsearch"><label for="gsearch" class="vh">Поиск игр</label><input id="gsearch" type="search" placeholder="Чемпион, профиль или псевдоним союзника" autocomplete="off"><span class="muted" id="gcount"></span></div>
     <div class="games" id="games"></div>
   </section>
 
@@ -673,9 +674,10 @@ $('pal').onclick=e=>{const b=e.target.closest('[data-p]');if(b){TH.pal=b.dataset
 $('tod').onclick=e=>{const b=e.target.closest('[data-t]');if(b){TH.tod=b.dataset.t;applyTheme()}};
 $('fbtn').onclick=()=>{const o=document.querySelector('.app').classList.toggle('fopen');$('fbtn').setAttribute('aria-expanded',o)};
 const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const tipJson=data=>JSON.stringify(data).replace(/</g,'\\u003c').replace(/>/g,'\\u003e').replace(/&/g,'\\u0026');
 const cn=c=>IC.names[c]||c;
-const cimg=(c,cls='')=>IC.c[c]?`<img class="ic ${cls}" src="${IC.c[c]}" alt="${esc(cn(c))}" title="${esc(cn(c))}">`:`<span class="ic ${cls}"></span>`;
-const iimg=i=>i&&IC.i[i]?`<img class="ic it" src="${IC.i[i]}" alt="" title="${esc(IC.inames[i]||'')}">`:`<span class="ic it"></span>`;
+const cimg=(c,cls='')=>IC.c[c]?`<img class="ic ${cls}" src="${esc(IC.c[c])}" alt="${esc(cn(c))}" title="${esc(cn(c))}">`:`<span class="ic ${cls}"></span>`;
+const iimg=i=>i&&IC.i[i]?`<img class="ic it" src="${esc(IC.i[i])}" alt="" title="${esc(IC.inames[i]||'')}">`:`<span class="ic it"></span>`;
 const fmt=(n,d=0)=>n==null||isNaN(n)?'—':Number(n).toLocaleString('ru-RU',{minimumFractionDigits:d,maximumFractionDigits:d});
 const sgn=(n,d=0)=>n==null||isNaN(n)?'—':(+Math.abs(n).toFixed(d)===0?'':n>0?'+':'−')+fmt(Math.abs(n),d);
 const cls=n=>n>0?'pos':n<0?'neg':'';
@@ -821,7 +823,7 @@ function champs(list){
   const cg=group(list,r=>r.m.c),mx=Math.max(1,...cg.map(([c,a])=>a.n));
   const MS=Object.fromEntries((META.mastery&&META.mastery[st.who]||[]).map(x=>[x[0],x])),mt=c=>MS[c]?`${MS[c][1]} ур. · ${fmt(MS[c][2]/1000,0)}k`:'—';
   table('champs',['Чемпион','Игры','Вин','KDA','CS/м','@15','Мастерство'],cg.map(([c,a])=>`<tr><td><span class="ch">${cimg(c,'sm')}${esc(cn(c))}</span></td><td>${a.n}<span class="wbar n"><u style="width:${a.n/mx*100}%"></u></span></td><td>${wrc(a)}<span class="wbar ${a.wr>=50?'':'l'}"><u style="width:${a.wr}%"></u></span></td><td>${fmt(a.kda,2)}</td><td>${fmt(a.csm,1)}</td><td class="${cls(a.g15)}">${sgn(a.g15)}</td><td class="muted">${mt(c)}</td></tr>`));
-  table('roles',['Роль','Игры','Вин','KDA','CS/м','@15'],group(list,r=>r.m.pos).map(([p,a])=>`<tr><td>${ROLE[p]||p}</td><td>${a.n}</td><td>${wrc(a)}</td><td>${fmt(a.kda,2)}</td><td>${fmt(a.csm,1)}</td><td class="${cls(a.g15)}">${sgn(a.g15)}</td></tr>`));
+  table('roles',['Роль','Игры','Вин','KDA','CS/м','@15'],group(list,r=>r.m.pos).map(([p,a])=>`<tr><td>${esc(ROLE[p]||p)}</td><td>${a.n}</td><td>${wrc(a)}</td><td>${fmt(a.kda,2)}</td><td>${fmt(a.csm,1)}</td><td class="${cls(a.g15)}">${sgn(a.g15)}</td></tr>`));
   const os=group(list,r=>r.m.opp&&r.m.opp.c).filter(([c,a])=>a.n>=2).slice(0,8);
   table('opps',['Оппонент по линии (2+ игры)','Игры','Вин','@15'],os.map(([c,a])=>`<tr><td><span class="ch">${cimg(c,'sm')}${esc(cn(c))}</span></td><td>${a.n}</td><td>${wrc(a)}</td><td class="${cls(a.g15)}">${sgn(a.g15)}</td></tr>`));
 }
@@ -881,7 +883,7 @@ function advChart(g,m){
     s+=`<circle cx="${cx}" cy="${cy}" r="8" fill="var(--panel)" stroke="${mine?'var(--win)':'var(--loss)'}" stroke-width="1.5"/><text x="${cx}" y="${cy+4}" font-size="10" font-weight="700" text-anchor="middle" fill="${mine?'var(--win)':'var(--loss)'}">${mark[e.type]}</text>`});
   s+=`<g class="cross" visibility="hidden"><line y1="${pt}" y2="${H-pb}" stroke="var(--ink)" stroke-width="1" opacity=".5"/></g></svg>`;
   const tip=gd.map((v,i)=>`${i} мин: золото ${sgn(v)}${xd.length?`, опыт ${sgn(xd[i])}`:''}`);
-  return `<div class="ctitle"><h3>Преимущество команды</h3><div class="legend"><span><i style="background:var(--gold)"></i>золото</span><span><i style="background:var(--xp)"></i>опыт</span><span><i style="background:var(--loss);border-radius:50%"></i>твои смерти</span><span>штрихи сверху: убийства (выше ваши, ниже вражеские)</span><span>Д дракон, Б барон, Г герольд, Л личинки, А атакан, И ингибитор; сверху ваши, снизу вражеские</span></div></div><div class="plot">${s}<div class="tip" hidden></div></div><script type="application/json" class="tipdata">${JSON.stringify(tip)}<\/script>`;
+  return `<div class="ctitle"><h3>Преимущество команды</h3><div class="legend"><span><i style="background:var(--gold)"></i>золото</span><span><i style="background:var(--xp)"></i>опыт</span><span><i style="background:var(--loss);border-radius:50%"></i>твои смерти</span><span>штрихи сверху: убийства (выше ваши, ниже вражеские)</span><span>Д дракон, Б барон, Г герольд, Л личинки, А атакан, И ингибитор; сверху ваши, снизу вражеские</span></div></div><div class="plot">${s}<div class="tip" hidden></div></div><script type="application/json" class="tipdata">${tipJson(tip)}<\/script>`;
 }
 
 function playersChart(g,m,key){
@@ -895,12 +897,12 @@ function playersChart(g,m,key){
   s+=axisX(n,x,H,pb);
   ps.forEach((p,i)=>{const ally=p.team===m.team,c=(ally?ALLY:ENEMY)[i%5],a=ser[i];if(!a.length)return;
     s+=`<g class="pl" data-i="${i}"><polyline points="${a.map((v,j)=>`${x(j)},${y(v)}`).join(' ')}" fill="none" stroke="${c}" stroke-width="${p.me?3.2:1.8}" stroke-linejoin="round" ${ally?'':'stroke-dasharray="6 3"'}/>`+
-      (IC.c[p.c]?`<image href="${IC.c[p.c]}" x="${x(a.length-1)+4}" y="${y(a[a.length-1])-11}" width="22" height="22"/>`:'')+`</g>`});
+      (IC.c[p.c]?`<image href="${esc(IC.c[p.c])}" x="${x(a.length-1)+4}" y="${y(a[a.length-1])-11}" width="22" height="22"/>`:'')+`</g>`});
   s+=`<g class="cross" visibility="hidden"><line y1="${pt}" y2="${H-pb}" stroke="var(--ink)" stroke-width="1" opacity=".5"/></g></svg>`;
   const unit={sg:'золота',sx:'опыта',sc:'CS'}[key];
   const tip=[...Array(n).keys()].map(j=>`${j} мин: `+ps.map((p,i)=>[cn(p.c),ser[i][j]]).sort((a,b)=>b[1]-a[1]).map(([c,v])=>`${c} ${fmt(v)}`).join(' · '));
   const leg=ps.map((p,i)=>`<button class="lg" data-i="${i}" aria-pressed="true" title="Скрыть или показать"><i style="background:${(p.team===m.team?ALLY:ENEMY)[i%5]}"></i>${cimg(p.c,'xs')}${esc(cn(p.c))}${p.me?' (ты)':''}</button>`).join('');
-  return `<div class="plot">${s}<div class="tip" hidden></div></div><script type="application/json" class="tipdata">${JSON.stringify(tip)}<\/script><div class="lgs">${leg}</div><div class="legend"><span>Сплошные линии: ваша команда, пунктир: враги. Нажми на чемпиона, чтобы скрыть линию. Единицы: ${unit}.</span></div>`;
+  return `<div class="plot">${s}<div class="tip" hidden></div></div><script type="application/json" class="tipdata">${tipJson(tip)}<\/script><div class="lgs">${leg}</div><div class="legend"><span>Сплошные линии: ваша команда, пунктир: враги. Нажми на чемпиона, чтобы скрыть линию. Единицы: ${unit}.</span></div>`;
 }
 
 function itemsTimeline(g,m){
@@ -991,17 +993,17 @@ function arena(){
   $('aplaces').innerHTML=cnt.map((n,i)=>`<div class="ap"><u style="height:${n/mx*100}%" class="${i<4?'w':'l'}"></u><b>${n}</b><small>${i+1}</small></div>`).join('');
   const by=(key)=>{const o={};gs.forEach(g=>{const k=key(g);if(k)(o[k]=o[k]||[]).push(g)});return Object.entries(o).sort((a,b)=>b[1].length-a[1].length||avg(a[1])-avg(b[1]))};
   table('achamps',['Чемпион','Игры','Ср. место','Топ-4'],by(g=>g.c).slice(0,10).map(([k,x])=>`<tr><td>${cimg(k,'xs')} ${esc(cn(k))}</td><td>${x.length}</td><td>${fmt(avg(x),1)}${x.length<5?' <span class="few">мало</span>':''}</td><td>${fmt(top(x),0)}%</td></tr>`));
-  table('amates',['Напарник','Игры','Ср. место','Его чемпионы'],by(g=>g.pn).slice(0,10).map(([k,x])=>{const [n,t]=k.split('#');const ch=[...new Set(x.map(g=>g.pc))].slice(0,3).map(c=>cimg(c,'xs')).join('');
-    return `<tr><td>${esc(n)}<span class="few">#${esc(t||'')}</span></td><td>${x.length}</td><td>${fmt(avg(x),1)}</td><td><span class="build">${ch}</span></td></tr>`}));
+  table('amates',['Напарник','Игры','Ср. место','Его чемпионы'],by(g=>g.pn).slice(0,10).map(([k,x])=>{const ch=[...new Set(x.map(g=>g.pc))].slice(0,3).map(c=>cimg(c,'xs')).join('');
+    return `<tr><td>${esc(k)}</td><td>${x.length}</td><td>${fmt(avg(x),1)}</td><td><span class="build">${ch}</span></td></tr>`}));
   table('agames',['Чемпион','Место','KDA','Урон','Напарник','Дата'],gs.slice(0,15).map(g=>`<tr><td>${cimg(g.c,'xs')} ${esc(cn(g.c))}</td><td><b class="${g.place<=4?'good':'bad'}">${g.place}</b></td><td>${g.k}/${g.d}/${g.a}</td><td>${fmt(g.dmg)}</td><td>${g.pc?cimg(g.pc,'xs'):''} ${esc((g.pn||'').split('#')[0])}</td><td>${date(g.t*1000)}</td></tr>`));
 }
 
 function peers(list){
   const by={};
-  list.forEach(({g,m})=>g.parts.forEach(p=>{if(p.team!==m.team||(p.me&&p.me===m.who))return;const k=p.n+'#'+p.t;(by[k]=by[k]||{n:p.n,t:p.t,g:0,w:0,c:{}});by[k].g++;if(m.win)by[k].w++;by[k].c[p.c]=(by[k].c[p.c]||0)+1}));
+  list.forEach(({g,m})=>g.parts.forEach(p=>{if(p.team!==m.team||(p.me&&p.me===m.who))return;if(!p.me&&p.n.startsWith('Игрок '))return;const k=p.n+'#'+p.t;(by[k]=by[k]||{n:p.n,t:p.t,g:0,w:0,c:{}});by[k].g++;if(m.win)by[k].w++;by[k].c[p.c]=(by[k].c[p.c]||0)+1}));
   const rows=Object.values(by).filter(x=>x.g>=2).sort((a,b)=>b.g-a.g).slice(0,10);
   table('peers',['Союзник','Игры','Вин','Чаще играет'],rows.map(x=>{const top=Object.entries(x.c).sort((a,b)=>b[1]-a[1]).slice(0,3).map(([c])=>cimg(c,'xs')).join('');const wr=x.w/x.g*100;
-    return `<tr><td>${esc(x.n)}<span class="few">#${esc(x.t)}</span></td><td>${x.g}</td><td>${fmt(wr,0)}%<span class="wbar ${wr>=50?'':'l'}"><u style="width:${wr}%"></u></span></td><td><span class="build">${top}</span></td></tr>`}));
+    return `<tr><td>${esc(x.n)}</td><td>${x.g}</td><td>${fmt(wr,0)}%<span class="wbar ${wr>=50?'':'l'}"><u style="width:${wr}%"></u></span></td><td><span class="build">${top}</span></td></tr>`}));
 }
 
 function bench(r){
@@ -1019,7 +1021,7 @@ function bench(r){
 const DT={lane:['Оппонент по линии','#f08c2b'],jungle:['Лесник (ганк)','#9b5cf6'],fight:['Драка 3+ врагов','#e5484d'],roam:['Роум других линий','#14a3b8'],tower:['Башня / миньоны','#8a94a6']};
 const mapX=x=>x/14870*1000,mapY=y=>(1-y/14980)*1000;
 function mapSVG(ds,big){
-  let s=`<svg viewBox="0 0 1000 1000" role="img" aria-label="Карта смертей">${IC.map?`<image href="${IC.map}" x="0" y="0" width="1000" height="1000" opacity=".85"/>`:'<rect width="1000" height="1000" fill="var(--panel2)"/>'}`;
+  let s=`<svg viewBox="0 0 1000 1000" role="img" aria-label="Карта смертей">${IC.map?`<image href="${esc(IC.map)}" x="0" y="0" width="1000" height="1000" opacity=".85"/>`:'<rect width="1000" height="1000" fill="var(--panel2)"/>'}`;
   ds.forEach(d=>{s+=`<circle cx="${mapX(d[1])}" cy="${mapY(d[2])}" r="${big?(ds.length>800?8:ds.length>300?10:13):17}" fill="${DT[d[3]][1]}" fill-opacity=".8" stroke="#fff" stroke-width="2.5"><title>${fmt(d[0],1)} мин · ${DT[d[3]][0]}${d[4]?' · убил '+cn(d[4]):''}</title></circle>`});
   return s+'</svg>';
 }
@@ -1030,7 +1032,7 @@ function deaths(list){
   const rc=cnt(list,r=>r.m.pos);if(dRole&&!rc[dRole])dRole='';
   $('drolef').innerHTML=`<option value="">Все (${list.length})</option>`+ORD.filter(p=>rc[p]).map(p=>`<option value="${p}"${p===dRole?' selected':''}>${ROLE[p]} (${rc[p]})</option>`).join('');
   const l1=dRole?list.filter(r=>r.m.pos===dRole):list,cc=cnt(l1,r=>r.m.c);if(dChamp&&!cc[dChamp])dChamp='';
-  $('dchampf').innerHTML=`<option value="">Все (${l1.length})</option>`+Object.keys(cc).sort((a,b)=>cc[b]-cc[a]).map(c=>`<option value="${c}"${c===dChamp?' selected':''}>${esc(cn(c))} (${cc[c]})</option>`).join('');
+  $('dchampf').innerHTML=`<option value="">Все (${l1.length})</option>`+Object.keys(cc).sort((a,b)=>cc[b]-cc[a]).map(c=>`<option value="${esc(c)}"${c===dChamp?' selected':''}>${esc(cn(c))} (${cc[c]})</option>`).join('');
   list=dChamp?l1.filter(r=>r.m.c===dChamp):l1;
   let ds=list.flatMap(r=>(r.m.dpos||[]));
   if(dfilt==='early')ds=ds.filter(d=>d[0]<14);else if(dfilt==='late')ds=ds.filter(d=>d[0]>=14);
@@ -1063,9 +1065,9 @@ function builds(list){
       if(x.length>=5&&x.length<ms.length&&Math.abs(dl)>=10)found.push({label,k,cell,n:x.length,wr,dl});
       return `<tr><td>${cell(k)}</td><td>${x.length}</td><td>${fmt(wr,0)}%${x.length<5?' <span class="few">мало</span>':''}<span class="wbar ${wr>=50?'':'l'}"><u style="width:${wr}%"></u></span></td><td class="${x.length<5?'muted':cls(dl)}">${x.length<ms.length?sgn(dl,0):'·'}</td><td class="${cls(g15)}">${sgn(g15)}</td></tr>`}).join('');
     return `<div><h3>${label}</h3><div class="tbl"><table><thead><tr><th></th><th>Игры</th><th>Вин</th><th title="Разница с твоим винрейтом на чемпионе">±</th><th title="Золото против оппонента на 15 минуте">На 15</th></tr></thead><tbody>${rows||'<tr><td colspan="5" class="muted">нет данных</td></tr>'}</tbody></table></div></div>`};
-  const rn=r=>`<span class="ch">${IC.r[r]?`<img class="ic sm" src="${IC.r[r]}" alt="">`:''}${esc(IC.rnames[r]||r)}</span>`;
+  const rn=r=>`<span class="ch">${IC.r[r]?`<img class="ic sm" src="${esc(IC.r[r])}" alt="">`:''}${esc(IC.rnames[r]||r)}</span>`;
   const it=i=>`<span class="ch">${iimg(+i)}${esc(IC.inames[i]||i)}</span>`;
-  const sp=k=>`<span class="ch">${k.split('+').map(x=>IC.s[x]?`<img class="ic sm" src="${IC.s[x]}" alt="">`:'').join('')}${k.split('+').map(x=>esc(IC.snames[x]||x)).join(' + ')}</span>`;
+  const sp=k=>`<span class="ch">${k.split('+').map(x=>IC.s[x]?`<img class="ic sm" src="${esc(IC.s[x])}" alt="">`:'').join('')}${k.split('+').map(x=>esc(IC.snames[x]||x)).join(' + ')}</span>`;
   // предмет в итоговом билде: винрейт с ним и без него
   // только законченные предметы: те, что хоть раз попадали в «первые предметы» в любой игре
   const done=new Set();GAMES.forEach(g=>g.me.forEach(m=>(m.first||[]).forEach(i=>done.add(+i))));
@@ -1083,13 +1085,13 @@ function builds(list){
   $('builds').innerHTML=`<div class="legend" style="grid-column:1/-1;margin:0"><span><b>${esc(cn(bchamp))}: ${ms.length} игр, ${fmt(base,0)}% побед.</b> Что выделяется: ${tip}</span></div>`+html
     +`<div class="legend" style="grid-column:1/-1"><span>«±»: разница с твоим винрейтом на ${esc(cn(bchamp))}. «На 15»: золото против оппонента на 15 минуте. Меньше 5 игр в строке: винрейт ненадёжен. Важно: предмет в итоговом билде часто следствие, а не причина (в длинных выигранных играх успеваешь собрать больше). Первые предметы: законченные предметы без сапог по времени покупки.</span></div>`;
 }
-const skillRow=sk=>sk?`<div class="skills">${[...sk].map((x,i)=>`<span class="${x}" title="Уровень ${i+1}">${x}</span>`).join('')}</div>`:'<span class="muted">нет данных</span>';
+const skillRow=sk=>sk?`<div class="skills">${[...sk].map((x,i)=>`<span class="${esc(x)}" title="Уровень ${i+1}">${esc(x)}</span>`).join('')}</div>`:'<span class="muted">нет данных</span>';
 
 // ---------- Тренер (Claude, только в версии на claude.ai) ----------
 const CLAUDE_URL='https://claude.ai/artifact/KSoqaMSvYzWQ68NXUGtKrg';
 let SAMPLE=null,SAMPLE_STATE='wait';
-const POOL={halch:'Halch (Никита). Основная роль: топ. Ранг: Изумруд, сервер EUW. Пул: топ — Сетт (мейн), Атрокс, Камилла, Доктор Мундо, Гарен, Ирелия; лес — Рек\'Сай (мейн), Сайлас, Айверн, Картус; мид — Виктор (мейн), Ле Блан, Аурелион Сол, Сайлас; бот — Виктор, Афелий, Джинкс, Джин; саппорт — Рэйкан (мейн).',
-  drv:'DrVoldemar (друг Никиты). Ранг: Золото, сервер EUW. Пул: мид — Хвей, Люкс; бот — Мисс Фортуна, Нила, Хвей; саппорт — Таам Кенч, Леона, Поппи; лес — Седжуани, Брайер, Волибир; топ — Ривен, Мальфит, Чо\'Гат, Поппи, Шен, Гарен.'};
+const POOL={halch:'Основная роль: топ. Ранг: Изумруд, сервер EUW. Пул: топ — Сетт (мейн), Атрокс, Камилла, Доктор Мундо, Гарен, Ирелия; лес — Рек\'Сай (мейн), Сайлас, Айверн, Картус; мид — Виктор (мейн), Ле Блан, Аурелион Сол, Сайлас; бот — Виктор, Афелий, Джинкс, Джин; саппорт — Рэйкан (мейн).',
+  drv:'Ранг: Золото, сервер EUW. Пул: мид — Хвей, Люкс; бот — Мисс Фортуна, Нила, Хвей; саппорт — Таам Кенч, Леона, Поппи; лес — Седжуани, Брайер, Волибир; топ — Ривен, Мальфит, Чо\'Гат, Поппи, Шен, Гарен.'};
 function md(s){
   const e=esc(s).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/(^|[^*])\*([^*\n]+)\*/g,'$1<i>$2</i>');
   const out=[];let list=null;
@@ -1111,7 +1113,7 @@ const HIDE=['not_granted','sampling_disabled','not_declared','capability_disable
 const COACH_RULES=`Ты опытный тренер по League of Legends уровня Challenger/про-сцены. Отвечай по-русски, названия чемпионов и предметов как в русском клиенте. Разбирай только завершённые матчи. Не давай указаний по текущей игре или выбору чемпиона в драфте. Опирайся только на данные ниже, не выдумывай цифры. Учитывай объём выборки: винрейт на 1–4 играх не аргумент, так и говори. Будь честен и конкретен, сначала главное. Формат: короткие абзацы и списки, без таблиц, до 250 слов, если не просят подробнее.`;
 
 function statsContext(list,seasonScope=''){
-  const who=st.who==='duo'?'Совместные игры Halch и DrVoldemar':NAME[st.who];
+  const who=st.who==='duo'?'Совместные игры':'Выбранный профиль';
   const a=agg(list),ms=list.map(r=>r.m);
   const L=[];
   L.push(`Игрок: ${seasonScope||st.who==='duo'?who:POOL[st.who]}`);
@@ -1166,7 +1168,7 @@ function coachScope(){$('coachscope').textContent=reviewScope||`Выборка �
 function coachAvail(){
   const on=SAMPLE_STATE==='on';
   $('coachon').hidden=!on;$('coachoff').hidden=on;
-  if(!on)$('coachoff').innerHTML=SAMPLE_STATE==='wait'?'Подключаюсь к Claude…':`Тренер работает только в версии сайта на Claude, где ты вошёл в свой аккаунт: <a href="${CLAUDE_URL}" target="_blank" rel="noopener">открыть версию с тренером</a>. Если она не открывается, нужен доступ от владельца страницы.`;
+  if(!on)$('coachoff').innerHTML=SAMPLE_STATE==='wait'?'Подключаюсь к Claude…':`Тренер работает только в версии сайта на Claude, где ты вошёл в свой аккаунт: <a href="${CLAUDE_URL}" target="_blank" rel="noopener noreferrer">открыть версию с тренером</a>. Если она не открывается, нужен доступ от владельца страницы.`;
   document.querySelectorAll('.creview').forEach(el=>renderCR(el));
 }
 function renderChat(streamText){
@@ -1193,9 +1195,10 @@ async function ask(q,review=null){
 const CR={};
 function renderCR(el){
   const id=el.dataset.id,s=CR[id]||{};
-  if(SAMPLE_STATE!=='on'){el.innerHTML=`<div class="ctitle"><h3>Разбор тренера</h3></div><div class="muted">Живой разбор игры от Claude есть в <a href="${CLAUDE_URL}" target="_blank" rel="noopener">версии сайта на Claude</a>.</div>`;return}
+  if(SAMPLE_STATE!=='on'){el.innerHTML=`<div class="ctitle"><h3>Разбор тренера</h3></div><div class="muted">Разбор завершённого матча доступен в <a href="${CLAUDE_URL}" target="_blank" rel="noopener noreferrer">версии сайта на Claude</a>.</div>`;return}
   el.innerHTML=`<div class="ctitle"><h3>Разбор тренера</h3></div>
-    <div class="row"><input type="text" id="crq-${id}" placeholder="Свой вопрос по игре (необязательно)" value="${esc(s.q||'')}"><button class="cbtn primary" data-cr="${id}" ${s.busy?'disabled':''}>${s.text?'Разобрать заново':'Разобрать игру'}</button>${s.busy?`<button class="cbtn" data-crstop="${id}">Стоп</button>`:''}</div>
+    <div class="legend"><span>По кнопке Claude получит вопрос, роли, чемпионов, предметы, статистику и ход этого матча. Имена участников и номер матча не передаются автоматически.</span></div>
+    <div class="row"><input type="text" id="crq-${id}" maxlength="4000" placeholder="Свой вопрос по игре (необязательно)" value="${esc(s.q||'')}"><button class="cbtn primary" data-cr="${id}" ${s.busy?'disabled':''}>${s.text?'Разобрать заново':'Разобрать игру'}</button>${s.busy?`<button class="cbtn" data-crstop="${id}">Стоп</button>`:''}</div>
     ${s.busy&&!s.live?'<div class="thinking">Тренер смотрит игру… обычно 20–60 секунд.</div>':''}
     ${s.live||s.text?`<div class="msg a ${s.err?'err':''}">${md(s.live||s.text)}</div>`:''}`;
 }
@@ -1211,7 +1214,7 @@ async function reviewGame(id){
 const C_ME='#d8a94a',C_FR='#9b5cf6',C_AL='#5b7fb0',C_EN='#c0504a';
 function contribBar(g,m){
   const T=g.parts.filter(p=>p.team===m.team).sort((a,b)=>b.share-a.share);
-  return `<div class="contrib">${T.map(p=>{const c=p.me==='halch'?C_ME:p.me==='drv'?C_FR:C_AL;return `<div style="width:${p.share}%;background:${c}" title="${esc(cn(p.c))}${p.me?' ('+NAME[p.me]+')':''}: ${fmt(p.share,0)}% вклада команды">${IC.c[p.c]?`<img src="${IC.c[p.c]}" alt="">`:''}${p.share>=12?fmt(p.share,0)+'%':''}</div>`}).join('')}</div>`;
+  return `<div class="contrib">${T.map(p=>{const c=p.me==='halch'?C_ME:p.me==='drv'?C_FR:C_AL;return `<div style="width:${p.share}%;background:${c}" title="${esc(cn(p.c))}${p.me?' ('+NAME[p.me]+')':''}: ${fmt(p.share,0)}% вклада команды">${IC.c[p.c]?`<img src="${esc(IC.c[p.c])}" alt="">`:''}${p.share>=12?fmt(p.share,0)+'%':''}</div>`}).join('')}</div>`;
 }
 function impactBlock(g,m){
   const col=p=>p.me==='halch'?C_ME:p.me==='drv'?C_FR:p.team===m.team?C_AL:C_EN;
@@ -1265,7 +1268,7 @@ const mm=t=>`${Math.floor(t)}:${String(Math.round((t%1)*60)).padStart(2,'0')}`;
 function timeMap(g,m){
   const n=g.ppos[0].length-1;
   return `<div class="chart tmap" data-id="${g.id}"><div class="ctitle"><h3>Карта по времени</h3><div class="seg sm" role="group" aria-label="Что показывать"><button data-tmm="all" aria-pressed="true">Все убийства</button><button data-tmm="ours" aria-pressed="false">Смерти ваши</button></div></div>
-  <div class="tm-grid"><div><div class="map"><svg viewBox="0 0 1000 1000" role="img" aria-label="Карта игры по времени">${IC.map?`<image href="${IC.map}" width="1000" height="1000" opacity=".8"/>`:''}<g class="tm-layer"></g></svg></div>
+  <div class="tm-grid"><div><div class="map"><svg viewBox="0 0 1000 1000" role="img" aria-label="Карта игры по времени">${IC.map?`<image href="${esc(IC.map)}" width="1000" height="1000" opacity=".8"/>`:''}<g class="tm-layer"></g></svg></div>
   <div class="tm-ctl"><button class="tm-play" data-tmplay aria-label="Воспроизвести">▶</button><input type="range" min="0" max="${g.dur}" step="0.1" value="${Math.min(15,g.dur)}" data-tmr aria-label="Минута игры"><output>${mm(Math.min(15,g.dur))}</output></div></div>
   <div class="feed"></div></div>
   <div class="legend"><span>Иконки — где были чемпионы на эту минуту (позиции Riot записывает раз в минуту, между ними сглажено). <i style="background:${C_ME}"></i>Halch, <i style="background:${C_FR}"></i>DrVoldemar, <i style="background:${C_AL}"></i>союзники, <i style="background:${C_EN}"></i>враги. Крестики — смерти за последнюю минуту, точки — более ранние.</span></div></div>`;
@@ -1284,7 +1287,7 @@ function drawTM(el){
   const i0=Math.min(n,Math.floor(t)),i1=Math.min(n,i0+1),f=t-i0;
   P.forEach((p,i)=>{const a=g.ppos[i][i0],b=g.ppos[i][i1];const x=X(a[0]+(b[0]-a[0])*f),y=Y(a[1]+(b[1]-a[1])*f);
     const dead=g.kall.some(k=>k[4]===i&&k[0]<=t&&t-k[0]<0.35);
-    svg+=`<g opacity="${dead?.35:1}"><circle cx="${x}" cy="${y}" r="${p.me?44:39}" fill="${col(i)}"/>${IC.c[p.c]?`<image href="${IC.c[p.c]}" x="${x-33}" y="${y-33}" width="66" height="66" clip-path="circle(33px)"/>`:''}<title>${esc(cn(p.c))}</title></g>`});
+    svg+=`<g opacity="${dead?.35:1}"><circle cx="${x}" cy="${y}" r="${p.me?44:39}" fill="${col(i)}"/>${IC.c[p.c]?`<image href="${esc(IC.c[p.c])}" x="${x-33}" y="${y-33}" width="66" height="66" clip-path="circle(33px)"/>`:''}<title>${esc(cn(p.c))}</title></g>`});
   ks.forEach(k=>{const age=t-k[0];if(age<=1){const x=X(k[1]),y=Y(k[2]);svg+=`<g opacity="${1-age*.5}"><circle cx="${x}" cy="${y}" r="24" fill="var(--panel)" stroke="${col(k[4])}" stroke-width="5"/><path d="M${x-12} ${y-12}L${x+12} ${y+12}M${x+12} ${y-12}L${x-12} ${y+12}" stroke="${col(k[4])}" stroke-width="7" stroke-linecap="round"/></g>`}});
   el.querySelector('.tm-layer').innerHTML=svg;
   el.querySelector('output').textContent=mm(t);
@@ -1318,8 +1321,8 @@ function gameRow(r){
   if(m.dshare>=28)chips.push(`<span class="chip g">${fmt(m.dshare,0)}% урона</span>`);
   {const gc=goalCheck(m,goalValsFor(m.who)),k=gc.filter(x=>x.ok).length;if(gc.length)chips.push(`<span class="chip ${k/gc.length>=.7?'g':k/gc.length<.5?'b':''}" title="${esc(gc.map(x=>`${x.ok?'✓':'✗'} ${x.G.name}: ${fmt(x.v,x.G.d)} (цель ${x.G.op==='>='?'≥':'≤'} ${fmt(x.th,x.G.d)})`).join('\n'))}">цели ${k}/${gc.length}</span>`)}
   const duo=o?`<div class="vs">${cimg(o.c,'sm')} DrVoldemar: ${o.k}/${o.d}/${o.a}, ${ROLE[o.pos]||''}${o.team!==m.team?' (против тебя)':''}</div>`:'';
-  const sums=m.sums.map(s=>IC.s[s]?`<img class="ic sm" src="${IC.s[s]}" alt="" title="${esc(IC.snames[s]||'')}">`:'').join('');
-  const rune=[m.keystone,m.sec].map(r=>IC.r[r]?`<img class="ic sm" src="${IC.r[r]}" alt="" title="${esc(IC.rnames[r]||'')}">`:'').join('');
+  const sums=m.sums.map(s=>IC.s[s]?`<img class="ic sm" src="${esc(IC.s[s])}" alt="" title="${esc(IC.snames[s]||'')}">`:'').join('');
+  const rune=[m.keystone,m.sec].map(r=>IC.r[r]?`<img class="ic sm" src="${esc(IC.r[r])}" alt="" title="${esc(IC.rnames[r]||'')}">`:'').join('');
   return `<details class="game ${m.win?'w':'l'}" id="g-${g.id}"><summary>
     <div class="res">${m.win?'Победа':'Поражение'}<small>${g.qn} · ${fmt(g.dur,0)} мин<br>${date(g.start)}</small></div>
     <div class="ch">${cimg(m.c)}<div><b>${esc(cn(m.c))}</b><div class="few">${roleIc(m.pos)}${ROLE[m.pos]||''}</div><div class="build">${sums}${rune}</div></div></div>
@@ -1432,9 +1435,9 @@ const tc=q=>TCOL[q.r.split(' ')[0]]?`color-mix(in srgb,${TCOL[q.r.split(' ')[0]]
 const PW=r=>/^halch/i.test(r.name)?'halch':'drv';
 function plates(){
   $('plates').innerHTML=META.ranks.map(r=>{
-    const em=q=>IC.emb&&q&&IC.emb[q.r.split(' ')[0]]?`<img class="emb" src="${IC.emb[q.r.split(' ')[0]]}" alt="${esc(q.r.split(' ')[0])}">`:'';
+    const em=q=>IC.emb&&q&&IC.emb[q.r.split(' ')[0]]?`<img class="emb" src="${esc(IC.emb[q.r.split(' ')[0]])}" alt="${esc(q.r.split(' ')[0])}">`:'';
     const dim=st.who!=='duo'&&st.who!==PW(r)?' dim':'';
-    return `<button type="button" class="pc${dim}" data-pw="${PW(r)}">${em(r.q[0])}<div><div class="nm">${esc(r.name)}</div>${r.q.length?r.q.map(q=>`<div class="ln">${q.t} <b style="color:${tc(q)}">${esc(q.r)}</b> · ${esc(q.wl)}</div>`).join(''):'<div class="ln">без ранга</div>'}</div></button>`}).join('');
+    return `<button type="button" class="pc${dim}" data-pw="${PW(r)}">${em(r.q[0])}<div><div class="nm">${esc(r.name)}</div>${r.q.length?r.q.map(q=>`<div class="ln">${esc(q.t)} <b style="color:${tc(q)}">${esc(q.r)}</b> · ${esc(q.wl)}</div>`).join(''):'<div class="ln">без ранга</div>'}</div></button>`}).join('');
 }
 $('plates').onclick=e=>{const b=e.target.closest('[data-pw]');if(b){st.who=b.dataset.pw;render()}};
 function openGame(id){st.view='stats';st.tab='games';showView();if(!$('g-'+id)){const i=CUR.findIndex(r=>r.g.id===id);if(i>=LIM){LIM=i+1;showGames()}}
@@ -1510,7 +1513,7 @@ function lpChart(){
     const mn=Math.min(...h.map(lpv))-20,mx=Math.max(...h.map(lpv))+20,t0=h[0].t,t1=h[h.length-1].t,y=v=>pt+(H-pt-pb)*(1-(v-mn)/(mx-mn)),x=t=>pl+(W-pl-pr)*(t-t0)/((t1-t0)||1);
     let c=`<h3 style="margin-top:14px">LP по снимкам</h3><svg viewBox="0 0 ${W} ${H}" role="img" aria-label="LP по времени">`;
     for(let v=Math.ceil(mn/100)*100;v<=mx;v+=100)c+=`<line x1="${pl}" x2="${W-pr}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${pl-6}" y="${y(v)+4}" text-anchor="end" font-size="10" fill="var(--muted)">${lpname(v)}</text>`;
-    c+=`<polyline points="${h.map(p=>`${x(p.t)},${y(lpv(p))}`).join(' ')}" fill="none" stroke="var(--blue)" stroke-width="2.5"/>`+h.map(p=>`<circle cx="${x(p.t)}" cy="${y(lpv(p))}" r="4" fill="var(--blue)"><title>${date(p.t)}: ${TRU[p.tier]} ${p.div} · ${p.lp} LP · ${p.w}–${p.l}</title></circle>`).join('')+'</svg>';
+    c+=`<polyline points="${h.map(p=>`${x(p.t)},${y(lpv(p))}`).join(' ')}" fill="none" stroke="var(--blue)" stroke-width="2.5"/>`+h.map(p=>`<circle cx="${x(p.t)}" cy="${y(lpv(p))}" r="4" fill="var(--blue)"><title>${date(p.t)}: ${TRU[p.tier]} ${esc(p.div)} · ${p.lp} LP · ${p.w}–${p.l}</title></circle>`).join('')+'</svg>';
     s+=c;
   }else{const last=h[h.length-1];s+=`<div class="legend"><span>${last?`Сейчас: ${TRU[last.tier]} ${last.div}, ${last.lp} LP. `:''}Точный LP сайт записывает с каждым автообновлением, начиная с ${META.lp&&META.lp[0]?date(META.lp[0].t):'следующего обновления'}. Когда наберётся несколько снимков, здесь появится график LP.</span></div>`}
   $('lp').innerHTML=s;
@@ -1610,7 +1613,7 @@ function roleHistory(){
     return `<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}${pool.has(c)?' <span class="badge">пул</span>':''}</span></td><td>${o.n}</td><td>${o.n?fmt(o.w/o.n*100,0)+'%':'—'}${o.n&&o.n<5?' <span class="few">мало</span>':''}</td><td>${o.ln?fmt(o.lw/o.ln*100,0)+'%':'—'}</td><td class="${cls(avg(o.g15))}">${sgn(avg(o.g15))}</td><td class="muted">${e?fmt(e.wr,1)+'%':'—'}</td></tr>`}).join('')||'<tr><td colspan="6" class="empty">Нет игр на этой роли.</td></tr>'}</tbody></table></div>
     <div class="legend"><span>Чемпионы упорядочены по числу игр на выбранной роли. При выборке меньше пяти игр винрейт ненадёжен.</span></div>`;
   const label=`${ROLE[drole]}${E?` · соперник на той же роли — ${cn(E)}`:''} · матчей за сезон — ${selected.length}`;
-  if(selected.length)s+=`<div class="askbtns" style="justify-content:flex-start">${SAMPLE_STATE==='on'?`<button type="button" class="cbtn primary" id="dask">Разобрать с тренером</button><span class="muted">${esc(label)}</span>`:`<span class="muted" style="font-size:12px">Разбор игр тренером доступен в <a href="${CLAUDE_URL}" target="_blank" rel="noopener">версии сайта в Claude</a>.</span>`}</div>`;
+  if(selected.length)s+=`<div class="askbtns" style="justify-content:flex-start">${SAMPLE_STATE==='on'?`<button type="button" class="cbtn primary" id="dask">Разобрать с тренером</button><span class="muted">Claude получит статистику роли за сезон и до 15 последних игр. ${esc(label)}</span>`:`<span class="muted" style="font-size:12px">Разбор игр тренером доступен в <a href="${CLAUDE_URL}" target="_blank" rel="noopener noreferrer">версии сайта в Claude</a>.</span>`}</div>`;
   $('dout').innerHTML=s;
   const button=$('dask');
   if(button)button.onclick=()=>{
@@ -1658,7 +1661,7 @@ function matchups(list){
   const opp={};by[mupC].forEach(r=>{const o=opp[r.m.opp.c]=opp[r.m.opp.c]||{n:0,w:0,lw:0,ln:0,g:[],ld:0,k:0,d:0,a:0};o.n++;o.w+=r.m.win;const l=laneRes(r.m);if(l){o.ln++;o.lw+=l==='w'}if(r.m.diffs[15])o.g.push(r.m.diffs[15].gold);o.ld+=r.m.lane_d||0;o.k+=r.m.k;o.d+=r.m.d;o.a+=r.m.a});
   const allM=Object.entries(opp).sort((a,b)=>b[1].n-a[1].n||a[0].localeCompare(b[0])),rowsM=mupAll?allM:allM.filter(([,o])=>o.n>=2),hid=allM.length-rowsM.length;
   const verdict=o=>{if(o.n<2)return '';const g=avg(o.g),wr=o.w/o.n*100;return g!=null&&g<=-400&&wr<50?'<span class="chip b">тяжёлый</span>':g!=null&&g>=400&&wr>=50?'<span class="chip g">выигрышный</span>':''};
-  $('mup').innerHTML=`<div class="lgs" style="margin:0 0 10px">${champs.slice(0,12).map(([c,a])=>`<button class="lg" data-mup="${c}" aria-pressed="${c===mupC}">${cimg(c,'xs')}${esc(cn(c))} ${a.length}</button>`).join('')}</div>
+  $('mup').innerHTML=`<div class="lgs" style="margin:0 0 10px">${champs.slice(0,12).map(([c,a])=>`<button class="lg" data-mup="${esc(c)}" aria-pressed="${c===mupC}">${cimg(c,'xs')}${esc(cn(c))} ${a.length}</button>`).join('')}</div>
     <div class="xs-scroll"><table><thead><tr><th>Против</th><th>Игр</th><th>Винрейт</th><th>Линия выиграна</th><th>Золото на 15</th><th>Смертей от него до 14</th><th>Твой KDA</th><th></th></tr></thead><tbody>
     ${rowsM.map(([c,o])=>`<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}</span></td><td>${o.n}</td><td>${fmt(o.w/o.n*100,0)}%${o.n<3?' <span class="few">мало</span>':''}</td><td>${o.ln?fmt(o.lw/o.ln*100,0)+'%':'—'}</td><td class="${cls(avg(o.g))}">${sgn(avg(o.g))}</td><td>${fmt(o.ld/o.n,1)}</td><td>${fmt(kda(o.k,o.d,o.a),2)}</td><td>${verdict(o)}</td></tr>`).join('')}</tbody></table></div>
     ${hid?`<button class="more" data-mupall style="margin-top:8px;padding:8px">Показать ещё ${hid} оппонентов с 1 игрой</button>`:''}<div class="legend"><span>Только игры, где у тебя был оппонент на той же роли. «Тяжёлый»: в среднем −400 золота и больше к 15 минуте и винрейт ниже 50% (от 2 игр).</span></div>`;
@@ -1703,8 +1706,8 @@ function patches(list){
   const svg=`<svg viewBox="0 0 ${W} ${H}" style="width:100%;min-width:${Math.min(W,560)}px;height:auto;display:block" role="img" aria-label="Винрейт по патчам">
     ${[25,50,75].map(t=>`<line x1="${pl}" x2="${W}" y1="${y(t)}" y2="${y(t)}" stroke="var(--line)" ${t===50?'':'stroke-dasharray="3 4"'}/><text x="${pl-4}" y="${y(t)+4}" text-anchor="end" font-size="10" fill="var(--muted)">${t}%</text>`).join('')}
     ${P.map((p,i)=>{const x=pl+(W-pl)*(i+.5)/ps.length,wr=p.a.wr,few=p.a.n<10,c=few?'var(--muted)':wr>=52?'var(--win)':wr<=46?'var(--loss)':'var(--gold)';
-      return `<g><title>${p.v}: ${fmt(wr,0)}% · ${p.a.n} игр</title><rect x="${x-bw/2}" y="${y(wr)}" width="${bw}" height="${y(0)-y(wr)}" fill="${c}" opacity="${few?.45:1}" rx="2"/>
-      <text x="${x}" y="${H-pb+14}" text-anchor="middle" font-size="10" fill="var(--ink)">${sv(p.v)}</text><text x="${x}" y="${H-pb+27}" text-anchor="middle" font-size="9.5" fill="var(--muted)">${p.a.n}</text></g>`}).join('')}
+      return `<g><title>${esc(p.v)}: ${fmt(wr,0)}% · ${p.a.n} игр</title><rect x="${x-bw/2}" y="${y(wr)}" width="${bw}" height="${y(0)-y(wr)}" fill="${c}" opacity="${few?.45:1}" rx="2"/>
+      <text x="${x}" y="${H-pb+14}" text-anchor="middle" font-size="10" fill="var(--ink)">${esc(sv(p.v))}</text><text x="${x}" y="${H-pb+27}" text-anchor="middle" font-size="9.5" fill="var(--muted)">${p.a.n}</text></g>`}).join('')}
   </svg>`;
   // лучший отрезок из 3 патчей подряд (от 15 игр) и последние 2 патча
   let best=null;for(let i=0;i+2<P.length;i++){const rs=P.slice(i,i+3).flatMap(p=>p.rs);if(rs.length<15)continue;const a=agg(rs);if(!best||a.wr>best.a.wr)best={i,a}}
@@ -1717,12 +1720,12 @@ function patches(list){
   else if(la.n)tip+=` В последних двух патчах всего ${la.n} игр, выводы делать рано.`;
   const cell=(v,base,d,th,better=1)=>`<td class="${v==null||base==null||Math.abs(v-base)<th?'':((v-base)*better>0?'pos':'neg')}">${fmt(v,d)}</td>`;
   const tbl=`<div class="xs-scroll"><table><thead><tr><th>Патч</th><th>Игр</th><th>Винрейт</th><th>KDA</th><th>Золото на 15</th><th>CS/мин</th><th>Смертей до 14</th><th>Доля урона</th></tr></thead><tbody>
-    ${P.slice().reverse().map(p=>`<tr><td>${p.v}</td><td>${p.a.n}${p.a.n<10?' <span class="few">мало</span>':''}</td>${cell(p.a.wr,A.wr,0,3)}${cell(p.a.kda,A.kda,2,.15)}<td class="${cls(p.a.g15)}">${sgn(p.a.g15)}</td>${cell(p.a.csm,A.csm,1,.25)}${cell(p.a.early,A.early,1,.25,-1)}${cell(p.a.dshare,A.dshare,0,1.5)}</tr>`).join('')}
+    ${P.slice().reverse().map(p=>`<tr><td>${esc(p.v)}</td><td>${p.a.n}${p.a.n<10?' <span class="few">мало</span>':''}</td>${cell(p.a.wr,A.wr,0,3)}${cell(p.a.kda,A.kda,2,.15)}<td class="${cls(p.a.g15)}">${sgn(p.a.g15)}</td>${cell(p.a.csm,A.csm,1,.25)}${cell(p.a.early,A.early,1,.25,-1)}${cell(p.a.dshare,A.dshare,0,1.5)}</tr>`).join('')}
     <tr><td><b>Сезон</b></td><td><b>${A.n}</b></td><td><b>${fmt(A.wr,0)}%</b></td><td>${fmt(A.kda,2)}</td><td class="${cls(A.g15)}">${sgn(A.g15)}</td><td>${fmt(A.csm,1)}</td><td>${fmt(A.early,1)}</td><td>${fmt(A.dshare,0)}</td></tr></tbody></table></div>`;
   // главные чемпионы по патчам
   const cc={};list.forEach(r=>cc[r.m.c]=(cc[r.m.c]||0)+1);
   const top=Object.entries(cc).sort((a,b)=>b[1]-a[1]).slice(0,4).map(([c])=>c);
-  const ch=`<div class="xs-scroll"><table><thead><tr><th>Чемпион</th>${ps.map(v=>`<th>${sv(v)}</th>`).join('')}</tr></thead><tbody>${top.map(c=>`<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}</span></td>${ps.map(v=>{const rs=by[v].filter(r=>r.m.c===c);if(!rs.length)return '<td class="muted">·</td>';const w=rs.filter(r=>r.m.win).length;return `<td class="${rs.length<3?'muted':w/rs.length>=.55?'pos':w/rs.length<=.45?'neg':''}" title="${v}: ${w}–${rs.length-w}">${w}–${rs.length-w}</td>`}).join('')}</tr>`).join('')}</tbody></table></div>`;
+  const ch=`<div class="xs-scroll"><table><thead><tr><th>Чемпион</th>${ps.map(v=>`<th>${esc(sv(v))}</th>`).join('')}</tr></thead><tbody>${top.map(c=>`<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}</span></td>${ps.map(v=>{const rs=by[v].filter(r=>r.m.c===c);if(!rs.length)return '<td class="muted">·</td>';const w=rs.filter(r=>r.m.win).length;return `<td class="${rs.length<3?'muted':w/rs.length>=.55?'pos':w/rs.length<=.45?'neg':''}" title="${esc(v)}: ${w}–${rs.length-w}">${w}–${rs.length-w}</td>`}).join('')}</tr>`).join('')}</tbody></table></div>`;
   $('patch').innerHTML=`<div class="legend" style="margin:0 0 10px"><span>${tip}</span></div><div class="xs-scroll">${svg}</div>
     <div class="legend"><span>Под столбцом: номер патча и число игр. Бледный столбец: меньше 10 игр, винрейт там почти случайный.</span></div>
     <h3 style="margin:16px 0 6px">Цифры по патчам</h3>${tbl}<div class="legend"><span>Зелёный и красный: лучше или хуже твоего среднего за сезон в этой выборке.</span></div>
@@ -1742,7 +1745,7 @@ function badEnemies(list){
   const pick=o=>{const ok=Object.entries(o.mine).filter(([,m])=>m.n>=2&&m.w/m.n>=.5).sort((a,b)=>sm(b[1],4)-sm(a[1],4));
     return ok.length?ok.slice(0,2).map(([c,m])=>`<span class="ch">${cimg(c,'xs')}${esc(cn(c))} ${m.w}–${m.n-m.w}</span>`).join(' '):''};
   const role=o=>Object.entries(o.pos).sort((a,b)=>b[1]-a[1])[0][0];
-  const lola=(c,o)=>`<a href="https://lolalytics.com/lol/${c==='MonkeyKing'?'wukong':c.toLowerCase()}/counters/?lane=${LSLUG[role(o)]||'top'}&tier=emerald_plus" target="_blank" rel="noopener">контрпики</a>`;
+  const lola=(c,o)=>`<a href="https://lolalytics.com/lol/${c==='MonkeyKing'?'wukong':encodeURIComponent(c.toLowerCase())}/counters/?lane=${LSLUG[role(o)]||'top'}&tier=emerald_plus" target="_blank" rel="noopener noreferrer">контрпики</a>`;
   $('bad').innerHTML=`<h3 style="margin-bottom:6px">На линии</h3>${L.length?`<div class="xs-scroll"><table><thead><tr><th>Против</th><th>Игр</th><th>Винрейт</th><th>Золото на 15</th><th>Смертей от него до 14</th><th>Что у тебя работало</th><th></th></tr></thead><tbody>
     ${L.map(([c,o])=>`<tr><td><span class="ch">${cimg(c,'xs')}${esc(cn(c))}</span> <span class="few">${ROLE[role(o)]}</span></td><td>${o.n}</td><td>${fmt(o.w/o.n*100,0)}%${o.n<5?' <span class="few">мало</span>':''}</td><td class="${cls(avg(o.g))}">${sgn(avg(o.g))}</td><td>${fmt(o.ld/o.n,1)}</td><td>${pick(o)||'<span class="muted">пока ничего</span>'}</td><td>${lola(c,o)}</td></tr>`).join('')}</tbody></table></div>`:'<div class="empty">Нет оппонентов, против которых ты стабильно проигрываешь (от 3 игр).</div>'}
     <h3 style="margin:16px 0 6px">Во вражеской команде</h3>${T.length?wrBars(T.map(([c,o])=>[`<span class="ch">${cimg(c,'xs')}${esc(cn(c))}</span>`,o])):'<div class="empty">Нет чемпионов, с которыми у врагов ты заметно чаще проигрываешь (от 8 игр).</div>'}
@@ -1763,7 +1766,7 @@ function compare(){
     ['KDA',r=>`${r.m.k}/${r.m.d}/${r.m.a}`,r=>kda(r.m.k,r.m.d,r.m.a)],['CS/мин',r=>fmt(r.m.csm,1),r=>r.m.csm],['Золото vs опп. на 10',r=>sgn(d(r,10)?.gold),r=>d(r,10)?.gold],['Золото vs опп. на 15',r=>sgn(d(r,15)?.gold),r=>d(r,15)?.gold],['CS vs опп. на 15',r=>sgn(d(r,15)?.cs),r=>d(r,15)?.cs],
     ['Смертей до 14',r=>r.m.early_d,r=>-r.m.early_d],['Минуты смертей',r=>(r.m.deaths||[]).map(t=>fmt(t,0)).join(', ')||'—'],['Урон/мин',r=>fmt(r.m.dpm),r=>r.m.dpm],['Доля урона',r=>fmt(r.m.dshare,0)+'%',r=>r.m.dshare],['Участие в убийствах',r=>r.m.kp+'%',r=>r.m.kp],
     ['Обзор/мин',r=>fmt(r.m.vsm,2),r=>r.m.vsm],['Контрольные тотемы',r=>r.m.cw,r=>r.m.cw],['Вклад',r=>`${fmt(r.m.imp,1)} · #${r.m.tr} в команде`,r=>-r.m.tr],
-    ['Первые предметы',r=>`<span class="build">${(r.m.first||[]).map(iimg).join('')}</span>`],['Итоговый билд',r=>`<span class="build">${r.m.items.map(iimg).join('')}</span>`],['Ключевая руна',r=>IC.r[r.m.keystone]?`<img class="ic sm" src="${IC.r[r.m.keystone]}" alt="" title="${esc(IC.rnames[r.m.keystone]||'')}"> ${esc(IC.rnames[r.m.keystone]||'')}`:'—']];
+    ['Первые предметы',r=>`<span class="build">${(r.m.first||[]).map(iimg).join('')}</span>`],['Итоговый билд',r=>`<span class="build">${r.m.items.map(iimg).join('')}</span>`],['Ключевая руна',r=>IC.r[r.m.keystone]?`<img class="ic sm" src="${esc(IC.r[r.m.keystone])}" alt="" title="${esc(IC.rnames[r.m.keystone]||'')}"> ${esc(IC.rnames[r.m.keystone]||'')}`:'—']];
   const cell=(row,r,o)=>{const v=row[1](r);if(!row[2])return `<td>${v}</td>`;const x=row[2](r),y=row[2](o);return `<td class="${x!=null&&y!=null&&x!==y?(x>y?'better':'worse'):''}">${v}</td>`};
   $('cmp').hidden=false;
   $('cmp').innerHTML=`<div class="ctitle"><h2>Сравнение двух игр</h2><button class="cbtn" id="cmpclose">Закрыть</button></div>
@@ -1813,7 +1816,8 @@ function weekly(){
   section.hidden=false;
   $('week').innerHTML=`<div class="msg a clip" id="weekbody">${md(report)}</div><button type="button" class="cbtn" id="weekmore" style="margin-top:6px">Читать отчёт полностью</button><div class="legend">${title} · до ${esc(date)}</div>`;
 }
-fetch('data/weekly.json').then(r=>r.ok?r.json():null).then(j=>{WEEK=j;if(GAMES.length)weekly()}).catch(()=>{});
+const siteRequest={credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'};
+fetch('data/weekly.json',siteRequest).then(r=>r.ok?r.json():null).then(j=>{WEEK=j;if(GAMES.length)weekly()}).catch(()=>{});
 
 function mastery(){
   const L=(META.mastery&&META.mastery[st.who])||[];
@@ -1824,10 +1828,10 @@ function mastery(){
 }
 const CHUNKS={};
 function loadChunk(i){
-  if(!CHUNKS[i])CHUNKS[i]=fetch(`data/d-${i}.json`).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(arr=>{arr.forEach(d=>{const g=GBY[d.id];if(g){Object.assign(g,d);g.loaded=true}})}).catch(e=>{delete CHUNKS[i];throw e});
+  if(!CHUNKS[i])CHUNKS[i]=fetch(`data/d-${i}.json`,siteRequest).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(arr=>{arr.forEach(d=>{const g=Object.hasOwn(GBY,d.id)&&GBY[d.id];if(g&&g.ck===i){for(const k of ['parts','gd','xd','kev','obev','obj','ppos','kall','win100'])if(Object.hasOwn(d,k))g[k]=d[k];g.loaded=true}})}).catch(e=>{delete CHUNKS[i];throw e});
   return CHUNKS[i];
 }
 $('games').innerHTML='<div class="empty">Загружаю игры…</div>';
-fetch('data/summary.json').then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(j=>{GAMES=j;GBY=Object.fromEntries(j.map(g=>[g.id,g]));initRoleHistory();render();openFromHash()})
+fetch('data/summary.json',siteRequest).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(j=>{GAMES=j.filter(g=>/^EUW1_\d{1,18}$/.test(g.id)&&Number.isSafeInteger(g.ck)&&g.ck>=0&&g.ck<META.chunks);GBY=Object.fromEntries(GAMES.map(g=>[g.id,g]));initRoleHistory();render();openFromHash()})
   .catch(()=>{$('games').innerHTML='<div class="empty">Не удалось загрузить данные. Обнови страницу.</div>'});
 </script>

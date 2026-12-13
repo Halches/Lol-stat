@@ -13,9 +13,11 @@ from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QDialog
 if __package__:
     from .app_version import VERSION as APP_VERSION
+    from .local_access import MAX_CLIENTS, RequestBudget, pipe_process
     from .ui_api import UIError, UIRegistry, numeric
 else:
     from app_version import VERSION as APP_VERSION
+    from local_access import MAX_CLIENTS, RequestBudget, pipe_process
     from ui_api import UIError, UIRegistry, numeric
 
 
@@ -23,11 +25,12 @@ VERSION = 1
 USER_SUFFIX = hashlib.sha256(str(Path.home()).casefold().encode("utf-8")).hexdigest()[:12]
 SOCKET_NAME = f"lolhelper-beta-ui-v{VERSION}-{USER_SUFFIX}"
 MAX_REQUEST = 8192
+MAX_RESPONSE = 24 * 1024 * 1024
 TIMEOUT_MS = 3000
 
 
 def endpoint_for_pid(pid, base=SOCKET_NAME):
-    if type(pid) is not int or pid <= 0:
+    if type(pid) is not int or not 0 < pid <= 0xffffffff:
         raise ValueError("PID must be a positive integer.")
     return f"{base}-pid-{pid}"
 
@@ -39,7 +42,7 @@ def schema():
         "endpoint": SOCKET_NAME,
         "instanceEndpointPattern": f"{SOCKET_NAME}-pid-<processId>",
         "capabilities": {"automaticControls": True, "typedInputs": True, "backgroundOperations": True,
-                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "tierList", "draft", "build", "autoImport", "coach", "formulas", "tasks", "recommendations", "updates", "overlays", "assistant"]},
+                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "tierList", "draft", "build", "autoImport", "coach", "formulas", "tasks", "recommendations", "updates", "overlays", "assistant", "security", "diagnostics"]},
         "transport": "Qt local socket, one UTF-8 JSON request and response per connection, each terminated by LF",
         "methods": {
             "describe": {"request": {"method": "describe"}, "result": "Protocol and live control catalog"},
@@ -71,6 +74,8 @@ def schema():
         "coordinates": {"window": "Screen coordinates", "control": "Relative to window client area",
                         "unit": "Qt device-independent pixels"},
         "notes": [
+            "read model=security показывает разрешения. Повысить их можно только в самом окне.",
+            "Для обезличенного отчёта используйте diagnostics. Обычный state содержит сведения об игроке.",
             "Read state before acting. Use control IDs to act without screen coordinates.",
             "Check state after a click for app validation messages or a pending import.",
             "save_settings applies the site address. Voice and overlay settings are saved immediately by their normal UI handlers.",
@@ -88,6 +93,13 @@ def failure(code, message):
     return {"ok": False, "error": {"code": code, "message": message}}
 
 
+def unique_keys(items):
+    data = dict(items)
+    if len(data) != len(items):
+        raise ValueError("Повторяется поле JSON.")
+    return data
+
+
 def rect(x, y, width, height):
     return {"x": x, "y": y, "width": width, "height": height}
 
@@ -100,6 +112,9 @@ class AutomationServer(QObject):
         self.instance_name = endpoint_for_pid(os.getpid(), name)
         self.controls = {}
         self.registry = UIRegistry(window, self.controls)
+        self.access = getattr(window, "local_access", None)
+        self.budget = RequestBudget()
+        self.clients = set()
         self.server = QLocalServer(self)
         self.server.setSocketOptions(QLocalServer.SocketOption.UserAccessOption)
         self.server.newConnection.connect(lambda: self._accept(self.server))
@@ -117,6 +132,8 @@ class AutomationServer(QObject):
         self.controls[key] = (label, widget, kind)
 
     def start(self, *, legacy=True):
+        if self.access and self.access.mode == "off":
+            return False
         try:
             self.directory.mkdir(parents=True, exist_ok=True)
         except OSError:
@@ -143,6 +160,9 @@ class AutomationServer(QObject):
         return True
 
     def close(self):
+        for client in tuple(self.clients):
+            client.abort()
+        self.clients.clear()
         for server, lock in ((self.instance_server, self.instance_lock), (self.server, self.lock)):
             server.close()
             if lock.isLocked():
@@ -199,12 +219,17 @@ class AutomationServer(QObject):
             return failure("wrong_process", "This command targets another process. Read state using the correct --pid.")
         method = request.get("method")
         try:
+            if self.access and (reason := self.access.denial(method, request.get("operation", "read"))):
+                return failure("permission_denied", reason)
             if method in ("describe", "find"):
                 return {"ok": True, "result": dict(schema(), endpoint=endpoint or self.name,
-                                                   controls=self.catalog(request), windows=self.registry.windows(), **self.identity())}
+                                                   controls=self.catalog(request), windows=self.registry.windows(),
+                                                   security=self.read_model({"model": "security"}), **self.identity())}
             if method == "state":
                 return {"ok": True, "result": self.state(request)}
             if method == "read":
+                if request.get("model") == "diagnostics" and "control" not in request:
+                    return {"ok": True, "result": dict(processId=os.getpid(), data=self.read_model(request))}
                 result = (self.registry.operate(request) if "control" in request else self.read_model(request)
                           if "model" in request else {"text": self.registry.texts(request.get("scope")),
                                                       "windows": self.registry.windows()})
@@ -222,6 +247,8 @@ class AutomationServer(QObject):
                 self.overlay_position(request)
             elif method in ("click", "set", "select", "focus", "submit", "scroll"):
                 self.registry.operate(request)
+                if request.get("control") == "security_mode":
+                    return {"ok": True, "result": dict(processId=os.getpid(), data=self.read_model({"model": "security"}))}
             else:
                 return failure("unknown_method", "Use describe to discover the supported methods.")
             return {"ok": True, "result": self.state()}
@@ -232,6 +259,23 @@ class AutomationServer(QObject):
 
     def read_model(self, request):
         name = request.get("model")
+        if name == "security":
+            if not self.access:
+                return {}
+            return dict(self.access.describe(), offlineDays=self.window.privacy.days,
+                        autoReview=self.window.has_review_consent())
+        if name == "diagnostics":
+            # Строго фиксированная схема. Не включать тексты интерфейса, пути,
+            # поля каталога, идентификаторы игры, имена и исходные сообщения ошибок.
+            snapshot = self.window.snapshot
+            connection = snapshot.get("connection") or {}
+            return dict(appVersion=APP_VERSION, protocol=VERSION,
+                        clientDetected=bool(connection.get("clientDetected")),
+                        profileCached=bool(connection.get("profileCached")),
+                        importing=self.window.export_job is not None,
+                        updating=self.window.updates_page.job is not None,
+                        overlaysVisible=bool(self.window.overlays.visible()),
+                        access=self.access.describe() if self.access else {})
         profile = self.window.snapshot.get("homeProfile") or {}
         if name in ("profile", "history", "summary", "champions"):
             from match_history import journal_profile
@@ -360,6 +404,8 @@ class AutomationServer(QObject):
         return {"accepted": True, "window": key, "operation": operation}
 
     def overlay_position(self, request):
+        if "reset" in request and type(request["reset"]) is not bool:
+            raise UIError("invalid_value", "reset должен быть логическим значением.")
         key = request.get("overlay")
         cards = getattr(self.window.overlays, "cards", {})
         if not isinstance(key, str) or key not in cards:
@@ -385,6 +431,12 @@ class AutomationServer(QObject):
     def _accept(self, server):
         while server.hasPendingConnections():
             socket = server.nextPendingConnection()
+            if len(self.clients) >= MAX_CLIENTS:
+                socket.abort()
+                socket.deleteLater()
+                continue
+            self.clients.add(socket)
+            socket.disconnected.connect(lambda socket=socket: self.clients.discard(socket))
             socket.setProperty("automationEndpoint", server.serverName())
             socket.setReadBufferSize(MAX_REQUEST + 1)
             timer = QTimer(socket)
@@ -402,16 +454,23 @@ class AutomationServer(QObject):
             response = failure("request_too_large", "Requests may be at most 8192 bytes.")
         elif socket.canReadLine():
             try:
-                request = json.loads(bytes(socket.readLine()).decode("utf-8"))
+                request = json.loads(bytes(socket.readLine()).decode("utf-8"), object_pairs_hook=unique_keys)
                 json.dumps(request, ensure_ascii=False, allow_nan=False).encode("utf-8")
             except (ValueError, RecursionError):
                 response = failure("invalid_json", "Send a UTF-8 JSON object on one line.")
             else:
-                response = self.dispatch(request, endpoint=socket.property("automationEndpoint"))
+                response = (self.dispatch(request, endpoint=socket.property("automationEndpoint"))
+                            if self.budget.accept() else failure("rate_limited", "Повторите запрос через секунду."))
         else:
             return
         socket.setProperty("automationHandled", True)
-        socket.write((json.dumps(response, ensure_ascii=False) + "\n").encode("utf-8"))
+        try:
+            data = (json.dumps(response, ensure_ascii=False, allow_nan=False) + "\n").encode("utf-8")
+            if len(data) > MAX_RESPONSE:
+                raise ValueError
+        except (TypeError, ValueError, RecursionError):
+            data = (json.dumps(failure("invalid_response", "Не удалось подготовить ответ.")) + "\n").encode()
+        socket.write(data)
         socket.disconnectFromServer()
 
 
@@ -431,20 +490,29 @@ def request(message, name=SOCKET_NAME, *, pid=None):
     if len(data) > MAX_REQUEST:
         return failure("request_too_large", "Requests may be at most 8192 bytes.")
     socket = QLocalSocket()
+    socket.setReadBufferSize(MAX_RESPONSE + 1)
     socket.connectToServer(name)
     if not socket.waitForConnected(TIMEOUT_MS):
         return failure("not_connected", f"LoL Helper PID {pid} is not available; no other instance was used."
                        if pid is not None else "Open LoL Helper Beta on this computer and try again.")
+    if os.name == "nt" and pid is not None and pipe_process(socket) != pid:
+        socket.abort()
+        return failure("wrong_process", "Не удалось подтвердить PID сервера. Запрос не отправлен.")
     socket.write(data)
     socket.flush()
     deadline = time.monotonic() + TIMEOUT_MS / 1000
     while not socket.canReadLine():
+        if socket.bytesAvailable() > MAX_RESPONSE:
+            return failure("invalid_response", "Ответ превышает допустимый объём.")
         remaining = int((deadline - time.monotonic()) * 1000)
         if remaining <= 0 or not socket.waitForReadyRead(remaining):
             break
     if socket.canReadLine():
         try:
-            response = json.loads(bytes(socket.readLine()).decode("utf-8"))
+            raw = bytes(socket.readLine())
+            if len(raw) > MAX_RESPONSE:
+                raise ValueError
+            response = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_keys)
             if not isinstance(response, dict) or type(response.get("ok")) is not bool:
                 return failure("invalid_response", "LoL Helper returned an invalid response.")
             if pid is not None and response["ok"] and (not isinstance(response.get("result"), dict)
@@ -473,6 +541,7 @@ def main(*, require_pid=False):
     commands.add_parser("schema", help="Print the API contract without starting the app")
     commands.add_parser("describe", help="List the controls and their supported actions")
     commands.add_parser("state", help="Read the UI state and the control positions")
+    commands.add_parser("diagnostics", help="Обезличенный отчёт без путей, имён и номера матча")
     click = commands.add_parser("click", help="Click a visible, enabled button by control ID")
     click.add_argument("control")
     edit = commands.add_parser("set", help="Set a field by control ID")
@@ -521,14 +590,23 @@ def main(*, require_pid=False):
         try:
             data = args.get("request_json")
             if args.get("request_file"):
-                data = Path(args["request_file"]).read_text(encoding="utf-8-sig")
-            args = json.loads(data)
+                with Path(args["request_file"]).open("rb") as stream:
+                    raw = stream.read(MAX_REQUEST + 1)
+                if len(raw) > MAX_REQUEST:
+                    raise ValueError("Файл запроса превышает 8192 байта.")
+                data = raw.decode("utf-8-sig")
+            args = json.loads(data, object_pairs_hook=unique_keys)
             if not isinstance(args, dict):
                 raise ValueError("Request must be an object")
-        except (OSError, ValueError) as error:
+        except (OSError, ValueError, RecursionError) as error:
             parser.error(str(error))
+    diagnostics = args["method"] == "diagnostics" if "method" in args else False
+    if diagnostics:
+        args = dict(method="read", model="diagnostics")
     _application = QCoreApplication.instance() or QCoreApplication([])
     response = request(args, pid=pid)
+    if diagnostics and response["ok"]:
+        response = {"ok": True, "result": response["result"]["data"]}
     emit(response)
     return 0 if response["ok"] else 1
 

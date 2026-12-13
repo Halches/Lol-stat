@@ -1,4 +1,6 @@
 """Общие параметры матча и отдельные наборы карточек для пяти позиций."""
+import sys
+
 from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import QCheckBox, QComboBox, QSlider
 
@@ -81,6 +83,12 @@ class OverlayPreferences:
         self.purchase = self.choice(layout, "purchase_source", "До покупки",
                                     {"quick_buy": "Быстрый закуп в игре", "draft": "Следующий предмет из драфта"},
                                     "quick_buy")
+        self.purchase.setToolTip("Для быстрого закупа помощник распознаёт нижнюю часть окна игры. "
+                                 "При выборе предмета из драфта снимок для этой функции не нужен.")
+        layout.addWidget(label("Для быстрого закупа помощник читает нижнюю часть окна игры. "
+                               "Для таблицы при удержании Tab он читает игровую область активного окна. "
+                               "Снимки обрабатываются на компьютере, не сохраняются и не отправляются.",
+                               "caption", wrap=True))
         self.advance = self.choice(layout, "alert_advance", "До появления объекта",
                                    {0: "Выкл.", 30: "30 секунд", 45: "45 секунд", 60: "1 минута",
                                     90: "1 минута 30 секунд"}, 60)
@@ -111,7 +119,8 @@ class OverlayPreferences:
         self.diagnostic = label("", "caption", wrap=True)
         layout.addWidget(self.diagnostic)
         layout.addWidget(label("Проверка расположения", "section"))
-        self.detected = game_layout()
+        self.layout_roots = () if "--smoke" in sys.argv else None
+        self.detected = game_layout(self.layout_roots)
         self.game_size = None
         self.frame = None
         self.display = self.choice(layout, "display", "Игровое окно",
@@ -178,7 +187,7 @@ class OverlayPreferences:
         self.activate(self.profile.currentData())
 
     def reload_layout(self):
-        self.detected = game_layout()
+        self.detected = game_layout(self.layout_roots)
         self.layout_info()
 
     def geometry(self):

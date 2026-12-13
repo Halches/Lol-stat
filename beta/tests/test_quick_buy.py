@@ -3,7 +3,7 @@ from concurrent.futures import Future
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from desktop.quick_buy import QuickBuyReader, detect_item, remaining_price
+from desktop.quick_buy import QuickBuyReader, capture_item, detect_item, hud_region, remaining_price
 from desktop.live_overlays import live_cards
 import test_voice as voice
 
@@ -33,6 +33,21 @@ class QuickBuyTests(unittest.TestCase):
                     result=detect_item(self.image(name,w,h),self.templates)
                     self.assertEqual(result['item'],expected)
                     self.assertGreaterEqual(result['confidence'],.78)
+
+    def test_only_bottom_region_is_needed_for_the_same_purchase(self):
+        for width, height in ((3440, 1440), (1920, 1080), (1920, 1440)):
+            rect = -width, 0, width, height
+            x, y, w, h = hud_region(width, height)
+            self.assertGreater(y, height * .85)
+            self.assertLess(w, width * .5)
+            self.assertEqual(y + h, height)
+            with self.image("collector", width, height) as frame:
+                expected = detect_item(frame, self.templates)
+                with patch("desktop.quick_buy.capture_client",
+                           return_value=frame.crop((x, y, x+w, y+h))) as grab:
+                    actual = capture_item(rect, self.templates)
+                    grab.assert_called_once_with(rect, region=(x, y, w, h), valid=None)
+                    self.assertEqual(actual, expected)
 
     def test_blank_or_ambiguous_face_never_becomes_a_purchase_hint(self):
         from PIL import Image,ImageDraw
@@ -68,6 +83,9 @@ class QuickBuyTests(unittest.TestCase):
         self.assertEqual(remaining_price(3,[3],items),600) # Buying an additional copy.
         self.assertIsNone(remaining_price(3,[],{'3':{'g':600,'from':['missing']}}))
         self.assertIsNone(remaining_price(3,[],{'3':{'g':600,'from':['3']}}))
+        self.assertIsNone(remaining_price(3,[],{'3':{'g':float("nan")}}))
+        self.assertIsNone(remaining_price(3,[],{'3':{'g':60,'from':['4']*17}, '4':{'g':1}}))
+        self.assertIsNone(remaining_price(1,[],{str(i):{'g':0,'from':[str(i+1)]} for i in range(1,1500)}))
 
     def test_loader_merges_only_truly_equivalent_internal_item_ids(self):
         import json,tempfile

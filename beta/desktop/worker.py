@@ -13,7 +13,7 @@ from ctypes import wintypes
 from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
-from urllib.request import Request, urlopen
+from urllib.request import Request
 
 if not getattr(sys, "frozen", False):
     project = Path(__file__).resolve().parents[1]
@@ -22,8 +22,10 @@ if not getattr(sys, "frozen", False):
 import core
 import lcu
 import rune_catalog
+from response_limits import CATALOG_BYTES, parse_json, read_limited, urlopen
 from match_history import journal_profile
 from desktop.task_queue import QueueExecutor
+from desktop.game_capture import GAME_EXECUTABLE, foreground_game
 from desktop.coach_data import comparison_points, eligible, load_review, matchup
 from desktop.rune_guard import account_id
 from desktop.build_compatibility import check_build, normalize_patch
@@ -51,18 +53,20 @@ ENDED = {"WaitingForStats", "PreEndOfGame", "EndOfGame"}
 HOME_PHASES = {"None", "Lobby", "Matchmaking", "ReadyCheck", "idle", "offline"}
 DRAFT_PHASES = {"pick", "loading", "no_build", "draft"}
 FLOW_DISCONNECT_GRACE = 30
-GAME_EXECUTABLE = "league of legends.exe"
 ROLES = {"TOP": "Верх", "JUNGLE": "Лес", "MIDDLE": "Центр", "BOTTOM": "Низ", "UTILITY": "Поддержка"}
 
 
 def get_json(url):
     with urlopen(Request(url, headers={"User-Agent": "LoL Helper Beta"}), timeout=6) as response:
-        return json.load(response)
+        data = parse_json(read_limited(response, CATALOG_BYTES))
+    if not isinstance(data, (dict, list)):
+        raise ValueError("Отсутствуют данные источника")
+    return data
 
 
 def public_catalog(path):
-    with path.open(encoding="utf-8") as file:
-        snapshot = json.load(file)
+    with path.open("rb") as file:
+        snapshot = parse_json(read_limited(file, CATALOG_BYTES))
     keys = ("patch", "ids", "names", "items", "champs")
     catalog = {key: snapshot[key] for key in keys}
     if "spell_modes" in snapshot:
@@ -236,58 +240,6 @@ def unavailable_draft_champions(session, roster, catalog):
     return unavailable
 
 
-def foreground_game():
-    if os.name != "nt":
-        return None
-    user = ctypes.windll.user32
-    user.GetForegroundWindow.restype = wintypes.HWND
-    user.GetWindowThreadProcessId.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.DWORD))
-    user.IsIconic.argtypes = (wintypes.HWND,)
-    user.GetClientRect.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.RECT))
-    user.ClientToScreen.argtypes = (wintypes.HWND, ctypes.POINTER(wintypes.POINT))
-    hwnd = user.GetForegroundWindow()
-    pid = wintypes.DWORD()
-    if (not hwnd or user.IsIconic(hwnd) or not user.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            or not is_game_process(pid.value)):
-        return None
-
-    set_dpi = getattr(user, "SetThreadDpiAwarenessContext", None)
-    previous_dpi = None
-    if set_dpi:
-        set_dpi.argtypes = (ctypes.c_void_p,)
-        set_dpi.restype = ctypes.c_void_p
-        previous_dpi = set_dpi(ctypes.c_void_p(-4))  # Per-monitor aware v2, physical pixels.
-    try:
-        rect, origin = wintypes.RECT(), wintypes.POINT()
-        if (not user.GetClientRect(hwnd, ctypes.byref(rect)) or not user.ClientToScreen(hwnd, ctypes.byref(origin))
-                or rect.right <= 0 or rect.bottom <= 0 or user.GetForegroundWindow() != hwnd):
-            return None
-        return {"x": origin.x, "y": origin.y, "width": rect.right, "height": rect.bottom}
-    finally:
-        if previous_dpi:
-            set_dpi(previous_dpi)
-
-
-def is_game_process(pid):
-    kernel = ctypes.windll.kernel32
-    kernel.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
-    kernel.OpenProcess.restype = wintypes.HANDLE
-    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
-    kernel.QueryFullProcessImageNameW.argtypes = (
-        wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
-    )
-    handle = kernel.OpenProcess(0x1000, False, pid)
-    if not handle:
-        return False
-    try:
-        length = wintypes.DWORD(32768)
-        name = ctypes.create_unicode_buffer(length.value)
-        return bool(kernel.QueryFullProcessImageNameW(handle, 0, name, ctypes.byref(length))
-                    and Path(name.value).name.casefold() == GAME_EXECUTABLE)
-    finally:
-        kernel.CloseHandle(handle)
-
-
 class ProcessEntry(ctypes.Structure):
     _fields_ = [("size", wintypes.DWORD), ("usage", wintypes.DWORD), ("pid", wintypes.DWORD),
                 ("heap_id", ctypes.c_size_t), ("module_id", wintypes.DWORD), ("threads", wintypes.DWORD),
@@ -387,15 +339,18 @@ class Companion:
 
     @staticmethod
     def update_catalog(fallback):
+        if "--smoke" in sys.argv:
+            return fallback
         try:
             latest = get_json(DDRAGON + "/api/versions.json")[0]
-            if not isinstance(latest, str) or not re.fullmatch(r"\d+\.\d+\.\d+", latest):
+            if not isinstance(latest, str) or not re.fullmatch(r"[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}", latest):
                 return fallback
             if latest == fallback.get("patch") and fallback.get("ids") and fallback.get("items"):
                 return catalog_with_spell_modes(fallback)
             base = f"{DDRAGON}/cdn/{latest}/data/ru_RU/"
             names = get_json(base + "champion.json")["data"]
-            if not isinstance(names, dict) or not names:
+            if (not isinstance(names, dict) or not names or len(names) > 1000
+                    or not all(re.fullmatch("[A-Za-z0-9_]{1,64}", key) for key in names)):
                 return fallback
             ids = {data["key"]: champ for champ, data in names.items()}
             if (len(ids) != len(names) or not all(isinstance(cid, str) and cid.isdecimal() for cid in ids)
@@ -403,7 +358,9 @@ class Companion:
                 return fallback
             items = get_json(base + "item.json")["data"]
             previous_items = set(fallback.get("items", {}))
-            if (not isinstance(items, dict) or not items or len(previous_items.intersection(items)) * 4 < len(previous_items) * 3
+            if (not isinstance(items, dict) or not items or len(items) > 10000
+                    or not all(re.fullmatch("[0-9]{1,10}", key) for key in items)
+                    or len(previous_items.intersection(items)) * 4 < len(previous_items) * 3
                     or not all(isinstance(item, dict) and isinstance(item.get("name"), str) and item["name"]
                                for item in items.values())):
                 return fallback
@@ -506,6 +463,12 @@ class Companion:
             self.profile_cached = bool(self.home_profile)
             self.history_after = 0
             self.history_failed = False
+        if (self.profile_cached and self.profile_memory and hasattr(self.profile_memory, "allows_cached")
+                and not self.profile_memory.allows_cached(self.home_profile)):
+            self.home_profile = self.latest_match = None
+            self.profile_cached = False
+            self.coach_retry.clear()
+            self.coach_target = None
         if self.history_job and self.history_job[1].done():
             requested, job = self.history_job
             self.history_job = None

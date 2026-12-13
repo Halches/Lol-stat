@@ -2,6 +2,7 @@
 import json
 import math
 from pathlib import Path
+from site_data import public_game
 
 
 def number(value):
@@ -10,10 +11,11 @@ def number(value):
 
 def build(games):
     matches={}
-    for game in games:
+    for original in games:
+        game=public_game(original)
         mid=game.get('id')
         if not isinstance(mid,str) or not mid or not game.get('parts'):continue
-        if mid in matches:raise ValueError('Duplicate match ID: '+mid)
+        if mid in matches:raise ValueError('Повтор номера матча')
         profiles={}
         for me in game.get('me') or []:
             who=me.get('who')
@@ -24,7 +26,6 @@ def build(games):
         rows=[]
         for player in game['parts']:
             name=player.get('n') or 'Имя недоступно'
-            if player.get('n') and player.get('t'):name+='#'+player['t']
             win=game.get('win100')
             outcome=(win if player.get('team')==100 else not win) if type(win) is bool and player.get('team') in (100,200) else None
             row={'c':player.get('c'),'pos':player.get('pos'),'team':player.get('team'),'name':name,

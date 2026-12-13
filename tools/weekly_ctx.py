@@ -1,6 +1,6 @@
 # Сводка для недельного отчёта тренера: последние 7 дней против 4 недель до них.
 import json,time,collections,sys
-games=json.load(open(sys.argv[1] if len(sys.argv)>1 else 'games.json'))
+games=json.load(open(sys.argv[1] if len(sys.argv)>1 else 'games.json', encoding='utf-8'))
 now=time.time()*1000;D=86400000
 ROLE={'TOP':'топ','JUNGLE':'лес','MIDDLE':'мид','BOTTOM':'бот','UTILITY':'саппорт'}
 def stats(ms):
@@ -11,7 +11,9 @@ def stats(ms):
   g15=avg(lambda m:m['diffs'].get('15',m['diffs'].get(15,{})).get('gold'));cs=avg(lambda m:None if m['pos']=='UTILITY' else m['csm'])
   f=lambda x,d=1:'—' if x is None else f'{x:.{d}f}'
   return f"{n} игр, {w}–{n-w} ({w/n*100:.0f}%), KDA {kda:.2f}, смертей {f(avg(lambda m:m['d']))}, до 14 мин {f(avg(lambda m:m['early_d']))}, CS/мин {f(cs)}, золото vs опп. на 15 {f(g15,0)}, обзор/мин {f(avg(lambda m:m['vsm']),2)}, KP {f(avg(lambda m:m['kp']),0)}%, вклад #{f(avg(lambda m:m['tr']))} в команде"
-for who,name in (('halch','Halch'),('drv','DrVoldemar')):
+from players import NAMES
+for index,who in enumerate(NAMES,1):
+  name=f'Игрок {index}'
   rows=[(g,m) for g in games for m in g['me'] if m['who']==who]
   wk=[m for g,m in rows if now-g['start']<7*D];pr=[m for g,m in rows if 7*D<=now-g['start']<35*D]
   print(f'## {name}\nЭта неделя: {stats(wk)}\nПрошлые 4 недели: {stats(pr)}')

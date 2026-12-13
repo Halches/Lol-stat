@@ -37,6 +37,7 @@ class UpdatePage(QWidget):
         card, contents = panel("homePanel")
         contents.addWidget(label(f"Установлена версия {self.version}", "section", wrap=True))
         self.status = label("Проверяем GitHub при запуске и каждые 15 минут, пока приложение открыто.", "caption", wrap=True)
+        self.status.setTextFormat(Qt.TextFormat.PlainText)
         contents.addWidget(self.status)
         self.action = button("Проверить обновления", self.activate, "primary")
         contents.addWidget(self.action, alignment=Qt.AlignmentFlag.AlignLeft)
@@ -54,6 +55,7 @@ class UpdatePage(QWidget):
             date = label("", "caption")
             body = label("", "captionStrong", wrap=True)
             for text_widget in (title, body):
+                text_widget.setTextFormat(Qt.TextFormat.PlainText)
                 policy = text_widget.sizePolicy()
                 policy.setHorizontalPolicy(QSizePolicy.Policy.Ignored)
                 text_widget.setSizePolicy(policy)
@@ -179,7 +181,7 @@ class UpdatePage(QWidget):
                         else "У вас последняя версия." if result else "Опубликованных выпусков пока нет.")
             elif operation == "download":
                 self.downloaded = result
-                self.status.setText("Обновление скачано и проверено. Нажмите «Перезапустить и обновить», когда будете готовы.")
+                self.status.setText("SHA-256 совпадает с проверенной сборкой GitHub Actions. Нажмите «Перезапустить и обновить», когда будете готовы.")
             elif operation == "install":
                 if self.can_restart():
                     self.restart.emit()
