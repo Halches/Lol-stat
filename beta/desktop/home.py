@@ -5,6 +5,7 @@ from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen,
 from PySide6.QtWidgets import QBoxLayout, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget
 
 from artwork import asset_path
+from desktop.champion_stats import MODES
 from dashboard_charts import MONTHS, RANK_NAMES, MonthChart, RankChart, ResultBar, rank_emblem
 from widgets import button, icon_label, label, panel
 from worker import DDRAGON
@@ -15,6 +16,7 @@ from palette import ACCENT, BAD, GOOD, LINE, MUTED, PANEL
 
 QUEUE_NAMES = {420: "Solo/Duo", 440: "Flex", 400: "Обычная", 430: "Обычная", 450: "ARAM",
                480: "Быстрая игра", 490: "Быстрая игра", 1700: "Арена", 2400: "ARAM: Хаос"}
+QUEUE_NAMES.update({queue: name for name, queues in MODES.values() for queue in queues if queue not in QUEUE_NAMES})
 OVERVIEW_MATCHES = 3
 HISTORY_PAGE = 12
 SUMMARY_RECENT = 20

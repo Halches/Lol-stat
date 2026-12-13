@@ -272,7 +272,7 @@ class SampleCard(QWidget):
 
     def draw_purchase(self, painter, data=None):
         if data is None:
-            data = dict(item=3089, name="Смертельная шляпа Рабадона", price=640, progress=.72, source="draft")
+            data = dict(item=3100, name="Гроза личей", price=640, progress=.72, source="draft")
         self.icon(painter, str(data["item"]), 10, 12, 41)
         text(painter, fitted(data["name"], 162, 13), (60, 5, 164, 21), 13)
         label = "Сборка" if data["source"] == "draft" else "Магазин"

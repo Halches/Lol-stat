@@ -207,6 +207,47 @@ read model=history сохраняет прежний неотфильтрова�
 read model=champions: champions, loaded, available, hasMore. Статистика основана
 только на загруженных матчах текущего профиля. Кнопки перехода к матчам чемпионов
 имеют стабильные смысловые ID champion_<key>_matches; точные ID берите из describe.
+Поле selection содержит раздел section, источник source и строки rows. В верхнем
+меню menu_champions_section открывает выбранный раздел. На странице с ним
+синхронизирован champions_section. Значения all, ranked, classic, mastery,
+synergy, mayhem, aram, urf, arena, arena3. Мастерство содержит уровень и очки
+из клиента, синергия учитывает известные пары с союзниками, без переигровок
+и матчей с неизвестным результатом. Страницы этих списков переключают
+champions_prev и champions_next. Поле champions сохраняет общую статистику.
+
+menu_tiers открывает тир-лист. menu_tiers_section открывает конкретный режим.
+tier_list_mode на странице принимает ranked, mayhem, classic, aram, urf, arena,
+arena3. tier_list_search ищет по имени и ключу чемпиона. tier_list_prev и
+tier_list_next меняют страницу, tier_list_refresh обновляет сетевой источник.
+read model=tierList возвращает mode, search, source, url, loading, failed,
+personal, rows после поиска, visibleRows, page (от 1, 0 для пустого списка),
+pageSize и empty. При загрузке дождитесь loading=false. Публичные данные
+не включают аккаунт. У источников собственные шкалы тиров, дата или патч
+указаны в source. Если общей таблицы нет, personal=true. Для arena3 всегда
+используется личная история очереди 1750. Оценка для тира (победы + 2) /
+(матчи + 4), пороги S/A/B/C составляют 60/55/45/40 процентов. winrate
+показывает фактическую долю побед. В тестовом запуске сеть отключена.
+
+{"method":"select","control":"menu_champions_section","value":"mastery"}
+{"method":"read","model":"champions"}
+{"method":"select","control":"menu_tiers_section","value":"aram"}
+{"method":"set","control":"tier_list_search","value":"Ари"}
+{"method":"read","model":"tierList"}
+
+На странице menu_overlays нажмите overlay_configure_<key> для перехода
+к настройкам карточки. Ключи objectives, metrics, build, lane, purchase,
+tab, advice и standings. В read model=overlays выбранная карточка указана
+в settings.selectedCard, состояние в settings.cards[key]. Кнопка
+overlay_back_to_cards возвращает фокус на карточку. Видимость меняют
+прежние флажки overlay_<key> (для сборки — overlay). Изменение относится
+к текущему overlay_profile. Примеры на карточках не включают игровой режим.
+
+{"method":"click","control":"menu_overlays"}
+{"method":"click","control":"overlay_configure_metrics"}
+{"method":"set","control":"overlay_card_opacity","value":85}
+{"method":"read","model":"overlays"}
+{"method":"click","control":"overlay_back_to_cards"}
+
 Новый поиск/переход не меняет клиент LoL. Реальный драфт открывается автоматически
 по прежнему gameflow; демонстрационные составы прототипа в основную версию не входят.
 

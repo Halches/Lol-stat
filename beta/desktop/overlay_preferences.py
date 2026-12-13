@@ -10,7 +10,7 @@ from desktop.layout_preview import LayoutPreview
 
 
 class OverlayPreferences:
-    def __init__(self, owner, layout, specs):
+    def __init__(self, owner, layout, specs, desktop_slider):
         self.owner = owner
         self.settings = owner.settings
         self.controls = {}
@@ -19,6 +19,12 @@ class OverlayPreferences:
         self.match_role = None
         self.profile = self.choice(layout, "profile", "Профиль карточек", {"common": "Общий", **ROLES})
         self.profile.currentIndexChanged.connect(lambda: self.activate(self.profile.currentData()))
+        layout.addWidget(owner.gallery)
+        layout.addSpacing(10)
+        layout.addWidget(label("Оформление и профиль", "section"))
+        layout.addWidget(label("Удерживайте Alt в игре, чтобы открыть настройки или переместить карточки.", "caption", wrap=True))
+        layout.addLayout(owner.setting_row("Тема", owner.desktop_theme))
+        layout.addLayout(desktop_slider)
         self.auto = self.toggle(layout, "profile_auto", "Включать профиль на выбранной позиции")
         self.auto.toggled.connect(lambda on: self.settings.setValue(self.prefix() + "automatic", on))
         layout.addWidget(label("Профиль хранит видимость, расположение, размер и непрозрачность карточек. "
@@ -27,6 +33,9 @@ class OverlayPreferences:
         self.scale = self.slider(layout, "card_scale", "Размер карточки", MIN_SCALE, MAX_SCALE)
         self.inherit = self.toggle(layout, "card_inherit", "Использовать общий масштаб")
         self.opacity = self.slider(layout, "card_opacity", "Непрозрачность", 30, 100)
+        back = self.bind("back_to_cards", button("К карточкам", self.return_to_card, "tab"),
+                         "Вернуться к выбранной карточке", "button")
+        layout.addWidget(back)
         self.target.currentIndexChanged.connect(self.reflect)
         self.scale.valueChanged.connect(lambda value: self.change("scale", value))
         self.opacity.valueChanged.connect(lambda value: self.change("opacity", value))
@@ -88,6 +97,14 @@ class OverlayPreferences:
         self.last_move = None
         self.undo.setToolTip("Сначала переместите карточку.")
         layout.addWidget(self.undo)
+
+    def return_to_card(self):
+        key = self.target.currentData()
+        edit = self.owner.gallery.configure[key]
+        edit.setFocus(Qt.FocusReason.OtherFocusReason)
+        scroll = getattr(self.owner.parent(), "scroll", None)
+        if scroll and scroll.widget().isAncestorOf(edit):
+            scroll.ensureWidgetVisible(self.owner.gallery.tiles[key])
 
     def remember_move(self, card):
         self.last_move = (card, card.position_key, self.settings.value(card.position_key))
@@ -233,7 +250,7 @@ class OverlayPreferences:
                     csTarget=self.settings.value("assistant/cs_target", 7.0, type=float))
 
     def state(self):
-        return dict(profile=self.active, role=self.match_role,
+        return dict(profile=self.active, role=self.match_role, selectedCard=self.target.currentData(),
                     hotkeys=dict(zip(("history", "guide", "pin", "reset"), [w.currentData() for w in self.keys])),
                     conflicts=self.conflicts, compatible=self.safe_mode.isChecked(), trainingCS=self.training_goal.currentData(),
                     layout=dict(display=self.display.currentData(), zone=self.zone.currentData(), light=self.light.isChecked(), actualSize=self.full.isChecked(),

@@ -39,7 +39,7 @@ def schema():
         "endpoint": SOCKET_NAME,
         "instanceEndpointPattern": f"{SOCKET_NAME}-pid-<processId>",
         "capabilities": {"automaticControls": True, "typedInputs": True, "backgroundOperations": True,
-                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "draft", "build", "autoImport", "coach", "tasks", "recommendations", "updates", "overlays", "assistant"]},
+                         "models": ["connection", "navigation", "profile", "history", "summary", "champions", "tierList", "draft", "build", "autoImport", "coach", "tasks", "recommendations", "updates", "overlays", "assistant"]},
         "transport": "Qt local socket, one UTF-8 JSON request and response per connection, each terminated by LF",
         "methods": {
             "describe": {"request": {"method": "describe"}, "result": "Protocol and live control catalog"},
@@ -259,10 +259,13 @@ class AutomationServer(QObject):
             from home import summarize_matches
             return summarize_matches(profile.get("matches", []), self.window.dashboard.summary_period.currentData(),
                                      available=profile.get("historyAvailable", False), has_more=profile.get("historyHasMore", False))
+        if name == "tierList":
+            return self.window.tier_list.state()
         if name == "champions":
             from journal_pages import champion_rows
             matches = profile.get("matches", [])
             return {"champions": champion_rows(matches), "loaded": len(matches),
+                    "selection": self.window.champions_page.state(),
                     "available": profile.get("historyAvailable", False), "hasMore": profile.get("historyHasMore", False)}
         if name == "history":
             offset = numeric(request.get("offset", 0), integer=True)
@@ -319,7 +322,7 @@ class AutomationServer(QObject):
                     "laboratoryExpanded": bool(getattr(overlays, "laboratory_toggle", None)
                                                and overlays.laboratory_toggle.isChecked()),
                     "positions": {key: card.position for key, card in getattr(overlays, "cards", {}).items()}}
-        raise UIError("unknown_model", "Use connection, navigation, profile, history, summary, champions, draft, build, tasks, recommendations, updates, assistant or overlays.")
+        raise UIError("unknown_model", "Use connection, navigation, profile, history, summary, champions, tierList, draft, build, tasks, recommendations, updates, assistant or overlays.")
 
     def window_action(self, request):
         key = request.get("window", "main")

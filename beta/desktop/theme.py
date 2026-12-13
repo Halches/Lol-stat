@@ -27,6 +27,12 @@ QPushButton[role="journalNav"][current="true"] {
     background: $ACTIVE; border-color: $LINE_STRONG; color: $FG;
 }
 QPushButton[role="journalNav"]:focus { border-color: $ACCENT; }
+QPushButton[role="journalNav"][compact="true"] { padding: 8px 4px; font-size: 13px; }
+QLabel[role="grade"] { background: $ACTIVE; color: $ACCENT; border-radius: 7px; font-weight: 700; font-size: 16px; }
+QLabel[role="grade"][level="best"] { background: #423622; color: #f4ce8b; }
+QLabel[role="grade"][level="high"] { background: #16352c; color: $GOOD; }
+QProgressBar[role="masteryBar"] { background: $LINE; border: none; border-radius: 2px; }
+QProgressBar[role="masteryBar"]::chunk { background: $ACCENT; border-radius: 2px; }
 QFrame[role="journalRail"] { background: transparent; border: 0; }
 QFrame[role="railStats"] { background: $RAISED; border: 1px solid $LINE; border-radius: 12px; }
 QLabel[role="journalProfileName"] { color: $FG; font-size: 21px; font-weight: 700; }
@@ -204,6 +210,8 @@ QPushButton[role="draftDetailsButton"] {
 QPushButton[role="draftDetailsButton"]:focus { border: 2px solid $ACCENT; }
 QLineEdit { background: $BG; color: $FG; selection-background-color: $ACTIVE; }
 QComboBox { background: $BG; color: $FG; min-width: 115px; }
+QComboBox[role="modeMenu"] { min-width: 0; padding: 0; border: none; }
+QComboBox[role="modeMenu"] QAbstractItemView::item { min-height: 32px; padding: 0 12px; }
 QComboBox::drop-down { width: 24px; border: 0; }
 QComboBox::down-arrow { image: url("$CHEVRON"); width: 14px; height: 14px; }
 QComboBox[role="draftRoleIcon"] {
@@ -237,6 +245,15 @@ QCheckBox::indicator:checked { image: url("$CHECK"); background: $ACCENT; border
 QCheckBox::indicator:focus { border: 1px solid $FG; }
 QCheckBox:disabled { color: #858d97; }
 QCheckBox::indicator:disabled:checked { background: $MUTED; border-color: $MUTED; }
+QFrame[role="overlayTile"] { background: $PANEL; border: 1px solid $LINE; border-radius: 12px; }
+QLabel[role="overlayTitle"] { font-size: 16px; font-weight: 600; }
+QCheckBox[role="cardSwitch"] {
+    background: $RAISED; color: $MUTED; border: 1px solid $LINE; border-radius: 8px;
+    padding: 0 9px; font-size: 13px; font-weight: 600;
+}
+QCheckBox[role="cardSwitch"]:checked { background: #16352c; color: $GOOD; border-color: #255342; }
+QCheckBox[role="cardSwitch"]::indicator:checked { background: $GOOD; border-color: $GOOD; }
+QCheckBox[role="cardSwitch"]:hover, QCheckBox[role="cardSwitch"]:focus { border-color: $ACCENT; }
 QSpinBox, QDoubleSpinBox {
     background: $BG; color: $FG; border: 1px solid $LINE_STRONG;
     border-radius: 6px; padding: 5px 8px; min-height: 20px;

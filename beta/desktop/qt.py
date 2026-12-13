@@ -29,7 +29,9 @@ from overlays import OverlayControls
 from connection import connection_view
 from navigation import navigation_icon
 from desktop.live_overlays import LiveFeed
-from journal_pages import ChampionsPage, JournalBanner, ProfileRail
+from journal_pages import JournalBanner, ProfileRail
+from desktop.champion_pages import ChampionJournal, TierList, ModeMenu
+from desktop.champion_stats import MODES
 from desktop.formula_host import FormulaHost
 from desktop.formulas import FormulasPage, DefenseSummary
 
@@ -53,6 +55,7 @@ HOME_PAGES = {
     "overview": "Главная",
     "history": "История матчей",
     "champions": "Чемпионы",
+    "tiers": "Тир-лист",
     "overlays": "Оверлеи",
     "builds": "Сборки",
     "coach": "Тренер",
@@ -61,7 +64,8 @@ HOME_PAGES = {
     "settings": "Настройки",
     "updates": "Обновление",
 }
-PRIMARY_PAGES = {"overview": "Обзор", "history": "Матчи", "champions": "Чемпионы", "overlays": "Оверлеи"}
+PRIMARY_PAGES = {"overview": "Обзор", "history": "Матчи", "champions": "Чемпионы",
+                 "tiers": "Тир-лист", "overlays": "Оверлеи"}
 REVIEW_RETRY_SECONDS = 30
 
 
@@ -233,9 +237,11 @@ class Window(QWidget):
         self.dashboard.voice.clicked.connect(self.test_connection_voice)
         self.match_history = MatchList(self.artwork, self.open_match_review)
         self.coach = CoachPage(self)
-        self.champions_page = ChampionsPage(self.artwork, self.open_champion_history)
+        self.champions_page = ChampionJournal(self)
+        self.tier_list = TierList(self, not self.probe and "--smoke" not in sys.argv)
+        self.mode_menus["champions"].bind(self.champions_page.mode)
+        self.mode_menus["tiers"].bind(self.tier_list.mode)
         self.overlays_page = QWidget()
-        self.overlays_page.setMaximumWidth(740)
         self.overlays_page_layout = QVBoxLayout(self.overlays_page)
         self.overlays_page_layout.setContentsMargins(0, 0, 0, 0)
         self.build_page = QWidget()
@@ -255,7 +261,7 @@ class Window(QWidget):
         self.formulas_page = FormulasPage(self.formulas)
         self.formulas.page = self.formulas_page
         self.home_views = {"overview": self.dashboard, "history": self.match_history, "builds": self.build_page,
-                           "champions": self.champions_page, "overlays": self.overlays_page,
+                           "champions": self.champions_page, "tiers": self.tier_list, "overlays": self.overlays_page,
                            "assistant": self.assistant_page, "formulas": self.formulas_page, "coach": self.coach,
                            "settings": self.settings_page.parentWidget(), "updates": self.updates_page}
         for key, view in self.home_views.items():
@@ -406,7 +412,9 @@ class Window(QWidget):
                 self.automation.add(f"draft_details_{side}_{index}", f"Детали статистики · {title} {index}",
                                     card.insight_button, "button")
         for key, toggle in self.overlays.desktop.items():
-            self.automation.add("overlay" if key == "build" else f"overlay_{key}", toggle.text(), toggle, "checkbox")
+            self.automation.add("overlay" if key == "build" else f"overlay_{key}", toggle.accessibleName(), toggle, "checkbox")
+            edit = self.overlays.gallery.configure[key]
+            self.automation.add(f"overlay_configure_{key}", edit.accessibleName(), edit, "button")
         for key, (title, widget, kind) in self.overlays.preferences_model.controls.items():
             self.automation.add(key, title, widget, kind)
         self.automation.add("site", "Адрес закрытого сайта", self.site, "text")
@@ -555,9 +563,15 @@ class Window(QWidget):
         contents.addLayout(self.sidebar_identity, 0, 0)
         navigation = self.primary_navigation = QHBoxLayout()
         navigation.setContentsMargins(0, 0, 0, 0)
-        navigation.setSpacing(8)
+        navigation.setSpacing(4)
+        self.mode_menus = {}
         for key in PRIMARY_PAGES:
+            if navigation.count():
+                navigation.addStretch()
             navigation.addWidget(self.nav_buttons[key])
+            if key in ("champions", "tiers"):
+                menu = self.mode_menus[key] = ModeMenu(self, key, PRIMARY_PAGES[key])
+                navigation.addWidget(menu)
         self.narrow_topbar = False
         contents.addLayout(navigation, 0, 1)
         self.topbar_status = QVBoxLayout()
@@ -590,10 +604,18 @@ class Window(QWidget):
     def open_champion_history(self, champion):
         self.show_home_page("history")
         self.match_history.set_champion_filter(champion)
+        mode = self.champions_page.mode.currentData()
+        queues = MODES[mode][1] if mode in MODES else set()
+        choices = [q for q in queues if self.match_history.filter_queue.findData(q) >= 0]
+        self.match_history.filter_queue.setCurrentIndex(
+            self.match_history.filter_queue.findData(choices[0]) if len(choices) == 1 else 0)
+        self.match_history.filter_result.setCurrentIndex(0)
 
     def journal_action(self):
         if self.home_page in {"overview", "champions"}:
             self.show_home_page("history")
+        elif self.home_page == "tiers":
+            self.show_home_page("champions")
         elif self.home_page == "history":
             self.open_latest_review()
         elif self.home_page == "overlays":
@@ -679,7 +701,15 @@ class Window(QWidget):
         margin = 14 if self.width() < 900 else 22
         self.body_layout.setContentsMargins(margin, 12, margin, 14)
         self.paint_navigation()
-        narrow = self.width() < 1000
+        narrow = self.width() < 1120
+        for key in PRIMARY_PAGES:
+            item = self.nav_buttons[key]
+            compact = self.width() < 840
+            if item.property("compact") != compact:
+                item.setProperty("compact", compact)
+                item.setIcon(QIcon() if compact else navigation_icon(key))
+                item.style().unpolish(item)
+                item.style().polish(item)
         if self.narrow_topbar != narrow:
             self.narrow_topbar = narrow
             self.topbar_layout.removeItem(self.primary_navigation)
@@ -720,6 +750,8 @@ class Window(QWidget):
             self.set_notice("")
             self.scroll.verticalScrollBar().setValue(0)
         self.page_title.setText(HOME_PAGES[page])
+        if page == "tiers":
+            self.tier_list.activate()
         self.page_title.setVisible(page not in PRIMARY_PAGES and page != "formulas")
         for name, view in self.home_views.items():
             view.setVisible(name == page)
@@ -768,15 +800,20 @@ class Window(QWidget):
             self.menu_notice.addWidget(self.notice)
             self.arrange_home()
             self.show_home_page(self.home_page)
-            controls = [*(self.nav_buttons[key] for key in PRIMARY_PAGES), self.profile_rail.queue,
+            controls = [*(c for key in PRIMARY_PAGES for c in (self.nav_buttons[key], self.mode_menus.get(key)) if c),
+                        self.profile_rail.queue,
                         *(control for key, control in self.nav_buttons.items() if key not in PRIMARY_PAGES),
                         self.navigation_toggle, self.scroll, self.journal_banner.action, self.dashboard.queue,
                         self.dashboard.matches.latest, self.dashboard.matches.history, self.dashboard.summary_period,
                         self.champion_input, self.role_input, self.preview_button,
                         *self.choice_widgets, self.build_source_button, self.site, self.save_button, self.site_button,
+                        self.overlays.preferences_model.profile,
+                        *(control for key in self.overlays.gallery.order for control in
+                          (self.overlays.desktop[key], self.overlays.gallery.configure[key])),
                         self.overlays.desktop_theme, self.overlays.desktop_scale,
-                        *(widget for _, widget, _ in self.overlays.preferences_model.controls.values()),
-                        *self.overlays.desktop.values(), self.overlays.laboratory_toggle, self.overlays.desktop_preview,
+                        *(widget for key, (_, widget, _) in self.overlays.preferences_model.controls.items()
+                          if key != "overlay_profile"),
+                        self.overlays.laboratory_toggle, self.overlays.desktop_preview,
                         *self.assistant_page.focus_controls(),
                         self.updates_page.action, self.updates_page.github]
             for before, after in zip(controls, controls[1:]):
@@ -1350,7 +1387,8 @@ class Window(QWidget):
                                            if not self.dashboard.retry.isEnabled() else "Повторно найти клиент и загрузить профиль.")
             self.match_history.populate(profile.get("matches", []), profile.get("historyAvailable", False),
                                         profile.get("historyHasMore", False))
-            self.champions_page.populate(profile.get("matches", []), profile.get("historyAvailable", False))
+            self.champions_page.populate(profile)
+            self.tier_list.populate(profile)
             self.refresh_profile_rail()
             self.journal_banner.configure(self.home_page, len(profile.get("matches", [])), bool(self.latest_match))
         options = self.preview_options if home else self.snapshot.get("buildOptions", {})

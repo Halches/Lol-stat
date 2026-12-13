@@ -58,7 +58,7 @@ class LayoutPreview(QWidget):
         for key, card in owner.cards.items():
             if not owner.desktop[key].isChecked():
                 continue
-            name = owner.desktop[key].text()
+            name = owner.desktop[key].accessibleName()
             size = owner.samples[key].sizeHint()
             w, h = size.width()*self.devicePixelRatioF(), size.height()*self.devicePixelRatioF()
             pos = ((.985, .62) if key == "objectives" and prefs.safe_mode.isChecked()
