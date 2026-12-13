@@ -325,6 +325,7 @@ class Companion:
         self.lcu = client or lcu.LCU()
         self.rune_guard = None
         self.voice_context = {}
+        self.overlay_context = {}
         self.voice_current_read = False
         self.catalog = read_catalog()
         self.executor = QueueExecutor(max_workers=2, priority=40)
@@ -794,6 +795,7 @@ class Companion:
             self.catalog_job = self.executor.submit(self.update_catalog, self.catalog)
 
     def read_status(self, now, role_change=None):
+        self.overlay_context = {}
         self.voice_current_read = False
         self.refresh_catalog(now)
         previous = self.flow_connection
@@ -845,6 +847,11 @@ class Companion:
         self.role_draft_id = None
         self.role_overrides.clear()
         match_id = game.get("gameId")
+        # Настоящая игра в обычном Ущелье. Не активируем драфт, голос и историю ранговых игр.
+        if (self.euw and phase in PLAYING and queue in (400, 430, 490)
+                and type(match_id) is int and match_id > 0):
+            self.overlay_context = dict(active=True, limited=True, generation=self.flow_generation,
+                                        gameId=match_id, observedAt=now, queue=queue)
         tracked_game = (self.game is not None and queue in {None, *LIVE_QUEUES}
                         and (match_id is None or type(match_id) is int and match_id in (0, self.game)))
         if phase in PLAYING | ENDED and ((self.euw and queue in LIVE_QUEUES) or tracked_game):
