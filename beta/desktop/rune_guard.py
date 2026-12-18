@@ -3,12 +3,12 @@ from hashlib import sha256
 import os
 from pathlib import Path
 from desktop.profile_memory import read_copy, write_copy
-from rune_catalog import valid_page
+from rune_catalog import valid_page, valid_primary_and_shards
 
 MAX_RUNES = 16_384
 
 
-def page_data(page):
+def page_data(page, *, incomplete=False):
     if not isinstance(page, dict):
         return None
     ids = page.get("selectedPerkIds")
@@ -16,7 +16,17 @@ def page_data(page):
     primary, secondary = page.get("primaryStyleId"), page.get("subStyleId")
     if (not isinstance(name, str) or len(name) > 80 or not name.isprintable()
             or not name.startswith("LoL Helper: ") or not isinstance(ids, list)
-            or len(ids) != 9 or not valid_page(primary, secondary, ids[:6], ids[6:])):
+            or len(ids) != 9 or not all(type(i) is int for i in (primary, secondary, *ids))):
+        return None
+    if incomplete:
+        # LCU иногда оставляет два нуля вместо рун второй ветки. Сохраняем
+        # такую страницу отдельно, она непригодна для восстановления.
+        if (page.get("isValid") is not False or page.get("isEditable") is not True
+                or any(page.get(k) is not False for k in ("isActive", "current", "isTemporary"))
+                or type(page.get("id")) is not int or page["id"] <= 0 or ids[4:6] != [0, 0]
+                or not valid_primary_and_shards(primary, secondary, ids[:6], ids[6:])):
+            return None
+    elif not valid_page(primary, secondary, ids[:6], ids[6:]):
         return None
     return dict(name=name, primary=primary, secondary=secondary, ids=list(ids))
 
@@ -33,6 +43,7 @@ class RuneGuard:
         self.privacy = privacy
         self.root = directory or Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "LoLHelper" / "runes"
         self.saved = self.path = None
+        self.repair_target = None
 
     def open(self, client, key):
         account = account_id(client)
@@ -61,18 +72,25 @@ class RuneGuard:
         self.saved = data
 
     def capture(self, client, key):
+        self.repair_target = None
         saved = self.open(client, key)
         if not self.path:
             return False
-        if not saved:
+        if not saved or not (saved.get("before") or saved.get("selected")):
             pages = client.call("/lol-perks/v1/pages")
             if not isinstance(pages, list):
                 return False
             mine = next((p for p in pages if isinstance(p, dict) and p.get("isEditable", p.get("isDeletable"))
                          and str(p.get("name")).startswith("LoL Helper: ")), None)
-            if mine and not page_data(mine):
-                return False
-            self.save(dict(key=list(key), before=page_data(mine)))
+            before = page_data(mine)
+            if mine and not before:
+                incomplete = page_data(mine, incomplete=True)
+                if not incomplete:
+                    return False
+                self.save(dict(key=list(key), before=None, incomplete=incomplete))
+                self.repair_target = mine
+            else:
+                self.save(dict(key=list(key), before=before))
         return True
 
     def remember(self, key, variant):

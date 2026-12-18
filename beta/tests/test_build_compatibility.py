@@ -48,6 +48,14 @@ class ReadOnlyClient(LCU):
 
 
 class RiotClientTests(unittest.TestCase):
+    def test_live_release_branch_must_match_numeric_version(self):
+        version = "16.24.8469498+branch.releases-16-24.code.public.content.release.anticheat.vanguard"
+        self.assertEqual(ReadOnlyClient(version).game_version(), "16.24")
+        for bad in (version.replace("16-24", "16-23"), version + "\n", "16.24+garbage",
+                    "16.24.8+branch.unknown", "16.24.8+branch.releases-16-24/other"):
+            with self.subTest(bad=bad):
+                self.assertIsNone(ReadOnlyClient(bad).game_version())
+
     def test_pages_read_the_requested_champion_position_and_map(self):
         client = ReadOnlyClient([recommended_page()])
         self.assertEqual(client.recommended_pages(112, "MIDDLE"), [recommended_page()])

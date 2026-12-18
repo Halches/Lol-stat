@@ -630,6 +630,10 @@ class Companion:
                     self.riot_build = None
                 self.riot_state = 'ready' if self.riot_build else 'unavailable'
                 self.riot_retry_at = now + (300 if self.riot_build else 30)
+                if not self.game_patch:
+                    # Ответ о версии бывает недоступен в начале драфта.
+                    # Повторяем только чтение до первой попытки автоимпорта.
+                    self.riot_retry_at = now + 3
         if fetch and not self.closed and self.riot_job is None and now >= self.riot_retry_at:
             client = copy(self.lcu)
             if (client.port, client.token) == context[-2:]:
@@ -907,7 +911,7 @@ class Companion:
                 protection = self.rune_guard.inspect(self.lcu, key)
             except SOURCE_ERRORS:
                 protection = {"state": "unknown"}
-        return {"phase": phase, "runeGuard": protection,
+        return {"phase": phase, "runeGuard": protection, "gamePatch": self.game_patch,
                 "build": next(iter(options.values()), None), "buildOptions": options, "locked": locked,
                 "draftKey": list(key), "matchId": None, "draft": roster,
                 "situationalItems": situational_items(self.catalog, key[0], roster["enemies"])}
@@ -1064,7 +1068,8 @@ class Companion:
                         results.append("Не удалось проверить страницу перед импортом.")
                     else:
                         runes = self.lcu.set_runes(key[0], variant["prim"], variant["sec"], variant["perks"],
-                                                  variant["shards"], draft_session=confirmed_draft)
+                                                  variant["shards"], draft_session=confirmed_draft,
+                                                  repair_target=self.rune_guard.repair_target if self.rune_guard else None)
                         if runes and self.rune_guard:
                             self.rune_guard.remember(key, variant)
                 except SOURCE_ERRORS:

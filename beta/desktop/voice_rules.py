@@ -90,6 +90,10 @@ class VoiceRules:
                     for topic in TOPICS}
         self.engine.enabled = switches
         out = [hint.phrase for hint in self.engine.tick(game)]
+        if game.mode == "PRACTICETOOL":
+            # Правила обычного матча пропускают тренировку. Для свободного
+            # очка всё равно нужно помнить уровень на предыдущем снимке.
+            self.engine.prev = game
         self.valid_phrases = self.still_relevant(game, switches)
         if "skills" in self.valid_phrases and (previous is None or previous.me["lvl"] < game.me["lvl"]):
             out.append("skills")

@@ -349,9 +349,14 @@ class LCU:
     def game_version(self):
         """Возвращает патч установленной игры, если клиент сообщил версию."""
         value = self.call('/lol-patch/v1/game-version')
-        if isinstance(value, str) and re.fullmatch(r'[0-9]+\.[0-9]+(?:\.[0-9]+)*', value):
-            return '.'.join(value.split('.')[:2])
-        return None
+        if not isinstance(value, str) or len(value) > 256:
+            return None
+        # В новых клиентах к номеру сборки добавлено имя ветки выпуска.
+        # Номер патча в ветке должен совпасть с числовой частью ответа.
+        version = re.fullmatch(
+            r'([0-9]{1,4})\.([0-9]{1,3})(?:\.[0-9]+)*'
+            r'(?:\+branch\.releases-\1-\2(?:\.[a-zA-Z0-9_-]+)*)?', value)
+        return '.'.join(version.groups()) if version else None
 
     def set_spells(self, a, b, *, expected_pick=None, draft_session=None):
         """Заклинания призывателя в драфте. Скачок остаётся на той клавише, где он у тебя сейчас."""
@@ -385,7 +390,7 @@ class LCU:
         readback = local_selection() or {}
         return (readback.get('spell1Id'), readback.get('spell2Id')) == (a, b)
 
-    def set_runes(self, name, prim, sec, perks, shards=None, *, draft_session=None):
+    def set_runes(self, name, prim, sec, perks, shards=None, *, draft_session=None, repair_target=None):
         """Изменяем только страницу помощника и проверяем активный набор после записи."""
         self.last_error = ''
         perks = list(perks or [])
@@ -419,6 +424,12 @@ class LCU:
                 return False
             mine = next((p for p in pages if p.get('isEditable', p.get('isDeletable'))
                          and p.get('id') and p.get('name', '').startswith('LoL Helper: ')), None)
+            if repair_target is not None and (not draft_session or mine != repair_target):
+                self.last_error = 'неполная страница изменилась после проверки'
+                return False
+            if mine and mine.get('isValid') is False and repair_target is None:
+                self.last_error = 'не удалось подтвердить неполную страницу'
+                return False
             if mine:
                 pid = mine['id']
                 if mine.get('name') != body['name'] or not matches(mine):

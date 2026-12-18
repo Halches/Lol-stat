@@ -189,6 +189,38 @@ class WindowTests(unittest.TestCase):
         self.ctrl.update_match(True, cards)
         return self.read()
 
+    def test_flex_full_roster_on_ultrawide_with_tab_and_focus_change(self):
+        self.area.update(width=3440, height=1440)
+        raw = voice.snapshot(t=318, role="BOTTOM", gold=1543)
+        players = []
+        for team in ("ORDER", "CHAOS"):
+            for role in ("BOTTOM", "MIDDLE", "TOP", "JUNGLE", "UTILITY"):
+                row = deepcopy(raw["allPlayers"][0])
+                if players:
+                    row["riotId"] = f"Player{len(players)}#EUW"
+                row.update(team=team, position=role)
+                players.append(row)
+        players[0]["items"] = [{"itemID": 1001}]
+        raw["allPlayers"] = players
+        session = (1, 77)
+        self.window.snapshot = dict(phase="game", queueId=440, flowGeneration=1)
+        self.window.companion.voice_context = dict(generation=1, gameId=77, observedAt=monotonic(),
+                                                   role="BOTTOM", active=True)
+        feed = self.window.live_feed
+        feed.session = session
+        feed.contents = live_cards(raw, voice.CATALOG, options=self.prefs.options())
+        feed.raw_snapshot = raw
+        self.window.update_live_cards(feed.contents)
+        m = self.read()
+        self.assertTrue(m["visible"]["metrics"] and m["visible"]["standings"] and m["visible"]["lane"])
+        self.assertEqual(len(m["live"]["standings"]["visual"]["rows"]), 10)
+        self.assertEqual(m["live"]["metrics"]["visual"]["gold"], 1543)
+        self.assertEqual(m["live"]["tab"]["visual"]["differences"][3], 300)
+        self.assertTrue(m["tab"]["dataAvailable"])
+        with patch("overlays.foreground_game", return_value=None):
+            self.ctrl.sync()
+            self.assertFalse(any(self.read()["visible"].values()))
+
     def test_single_notice_priority_expiry_history_and_new_game(self):
         m = self.tick(247, voice.PHRASES["skills"])
         self.assertEqual(m["tools"]["notice"]["kind"], "objectives")

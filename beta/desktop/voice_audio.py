@@ -96,7 +96,6 @@ class ClipPlayer:
         self.cancelled = threading.Event()
         self.closed = False
         self.generation = 0
-        self.current_phrase = None
         self.thread = threading.Thread(target=self._run, name="voice-recordings", daemon=True)
         self.thread.start()
 
@@ -119,10 +118,10 @@ class ClipPlayer:
             self.condition.notify()
 
     def retain(self, phrases):
+        # Проверка актуальности относится к очереди. Уже начатую реплику
+        # прерывает только явный stop (например, при смене матча).
         with self.condition:
             self.pending = deque(job for job in self.pending if job.phrase in phrases)
-            if self.current_phrase is not None and self.current_phrase not in phrases:
-                self.cancelled.set()
 
     def close(self):
         with self.condition:
@@ -141,7 +140,6 @@ class ClipPlayer:
                 if job.generation != self.generation or time.monotonic() > job.expires:
                     continue
                 self.cancelled = cancel = threading.Event()
-                self.current_phrase = job.phrase
             try:
                 if backend is None:
                     backend = self.factory()
@@ -152,6 +150,3 @@ class ClipPlayer:
             except Exception as error:
                 if self.on_error:
                     self.on_error(str(error))
-            finally:
-                with self.condition:
-                    self.current_phrase = None

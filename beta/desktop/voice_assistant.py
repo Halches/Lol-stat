@@ -176,6 +176,9 @@ class Assistant(QObject):
                             self.last_clock, self.last_clock_at = self.rules.last_time, now
                         elif now - self.last_clock_at > 3:
                             self.rules.accepted = False
+                    # Один пропуск Live в том же подтверждённом матче не
+                    # должен обрывать речь. Новые подсказки требуют данных.
+                    brief_gap = raw is None and self.watching and now - self.last_clock_at <= 2.5
                     self.watching = self.rules.accepted
                     if self.watching:
                         self.status = "Помощник следит за матчем"
@@ -183,7 +186,10 @@ class Assistant(QObject):
                     else:
                         self.status = "Данные матча недоступны · озвучка приостановлена"
                         self.text_message = ""
-                        self.player.stop()
+                        if brief_gap:
+                            self.player.retain(set())
+                        else:
+                            self.player.stop()
                         self.rules.engine.prev = None
                     for phrase in phrases if self.watching else []:
                         self.deliver_phrase(phrase)
