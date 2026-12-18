@@ -77,7 +77,7 @@ class _BitmapInfo(ctypes.Structure):
     ]
 
 
-def _read_client(hwnd, region, still_active):
+def _read_client(hwnd, region, still_active, *, render=False):
     """Копируем заданный участок напрямую из DC окна. Резервного захвата рабочего стола нет."""
     from PIL import Image
     if not hwnd:
@@ -98,6 +98,16 @@ def _read_client(hwnd, region, still_active):
     gdi.BitBlt.argtypes = (wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
                            wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD)
     x, y, width, height = region
+    # PrintWindow рисует от начала клиентской области даже при смещении DC.
+    # Буфер ограничен правой и нижней границами запрошенного участка.
+    stride, rows = (x + width, y + height) if render else (width, height)
+    if stride * rows > 34_000_000:
+        return None
+    if render:
+        user.IsHungAppWindow.argtypes = (wintypes.HWND,)
+        user.PrintWindow.argtypes = (wintypes.HWND, wintypes.HDC, wintypes.UINT)
+        if user.IsHungAppWindow(hwnd):
+            return None
     with ExitStack() as cleanup:
         set_dpi = getattr(user, "SetThreadDpiAwarenessContext", None)
         if set_dpi:
@@ -113,7 +123,7 @@ def _read_client(hwnd, region, still_active):
             return None
         cleanup.callback(gdi.DeleteDC, target)
         # 32 бита, BGRX, сверху вниз. Память без файла, удаляется на всех путях выхода.
-        header = _BitmapInfo(ctypes.sizeof(_BitmapInfo), width, -height, 1, 32)
+        header = _BitmapInfo(ctypes.sizeof(_BitmapInfo), stride, -rows, 1, 32)
         bits = ctypes.c_void_p()
         bitmap = gdi.CreateDIBSection(source, ctypes.byref(header), 0, ctypes.byref(bits), None, 0)
         if not bitmap:
@@ -125,11 +135,20 @@ def _read_client(hwnd, region, still_active):
         cleanup.callback(gdi.SelectObject, target, original)
         if not bits.value or not still_active():
             return None
-        if not gdi.BitBlt(target, 0, 0, width, height, source, x, y, 0x00CC0020):  # SRCCOPY
+        if render:
+            if not user.PrintWindow(hwnd, target, 0x01 | 0x02):  # PW_CLIENTONLY | PW_RENDERFULLCONTENT
+                return None
+        elif not gdi.BitBlt(target, 0, 0, width, height, source, x, y, 0x00CC0020):  # SRCCOPY
             return None
         if not gdi.GdiFlush() or not still_active():
             return None
-        return Image.frombytes("RGB", (width, height), ctypes.string_at(bits, width * height * 4), "raw", "BGRX")
+        if render and (x or y):
+            # Для покупки в Python копируем только строки и столбцы области магазина.
+            pixels = b"".join(ctypes.string_at(bits.value + 4 * (row * stride + x), width * 4)
+                              for row in range(y, y + height))
+        else:
+            pixels = ctypes.string_at(bits, width * height * 4)
+        return Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX")
 
 
 def capture_client(rect, *, region=None, tab=False, valid=None):
@@ -154,4 +173,11 @@ def capture_client(rect, *, region=None, tab=False, valid=None):
 
     if not still_active():
         return None
-    return _read_client(focused[0], region, still_active)
+    image = _read_client(focused[0], region, still_active)
+    if image is None or image.getbbox() is not None:
+        return image
+    # DirectX может вернуть успешный BitBlt с полностью чёрным изображением.
+    image.close()
+    if not still_active():
+        return None
+    return _read_client(focused[0], region, still_active, render=True)

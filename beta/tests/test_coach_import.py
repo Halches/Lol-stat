@@ -144,6 +144,57 @@ class ImportTests(unittest.TestCase):
         self.companion.export(list(self.companion.build_key), "pick", revision=old, selected_parts=["runes"])
         self.client.set_runes.assert_not_called()
 
+    def test_flex_import_repairs_only_the_incomplete_inactive_helper_page(self):
+        from lcu import LCU
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        guard = self.companion.rune_guard = RuneGuard(Path(temp.name))
+        self.client.me.return_value = dict(puuid="user")
+        flow = self.client.call.return_value
+        flow["gameData"]["queue"]["id"] = 440
+        self.client.game_version.side_effect = lambda: LCU.game_version(self.client)
+        old = dict(id=17, name="LoL Helper: Jhin", primaryStyleId=8200, subStyleId=8000, isEditable=True,
+                   isValid=False, isActive=False, current=False, isTemporary=False,
+                   selectedPerkIds=[8992,8226,8234,8236,0,0,5008,5008,5011])
+        personal = dict(old, id=18, name="Личная", current=True)
+        pages = [personal, old]
+        writes = []
+        def call(path, method="GET", body=None):
+            if method != "GET":
+                writes.append((path, method))
+                if path.endswith("/17"):
+                    pages[1] = dict(body, isValid=True, isEditable=True)
+                return
+            return {"/lol-perks/v1/pages":pages, "/lol-perks/v1/currentpage":pages[1],
+                    "/lol-patch/v1/game-version":"16.23.1234567+branch.releases-16-23.code.public.content.release"
+                    }.get(path, flow)
+        self.client.call.side_effect = call
+        adapter = LCU()
+        adapter.call = call
+        self.client.set_runes.side_effect = adapter.set_runes
+        report = self.apply(["runes","spells","items"])
+        self.assertEqual(report["results"], ["Заклинания применены", "Руны применены", "Набор предметов добавлен"])
+        self.assertEqual(writes, [("/lol-perks/v1/pages/17","PUT"),("/lol-perks/v1/currentpage","PUT")])
+        self.assertEqual(pages[1]["selectedPerkIds"], self.build["runes"] + self.build["shards"])
+        status = guard.inspect(self.client, self.companion.build_key)
+        self.assertIsNone(status["before"])
+        self.assertEqual(status["state"], "ok")
+        self.assertEqual(guard.saved["incomplete"]["ids"], old["selectedPerkIds"])
+        self.apply(["runes"], restore="before")
+        self.assertEqual(len(writes), 2)
+
+    def test_unknown_or_active_invalid_page_is_not_overwritten(self):
+        with TemporaryDirectory() as temp:
+            guard = RuneGuard(Path(temp))
+            self.client.me.return_value = dict(puuid="user")
+            base = dict(id=17, name="LoL Helper: Jhin", primaryStyleId=8200, subStyleId=8000,
+                        isEditable=True, isValid=False, current=False, isActive=False, isTemporary=False,
+                        selectedPerkIds=[8992,8226,8234,8236,0,0,5008,5008,5011])
+            for change in (dict(current=True), dict(isActive=True), dict(isValid=True), dict(isTemporary=True),
+                           dict(selectedPerkIds=[123456]*9), dict(selectedPerkIds=[0]*9)):
+                self.client.call.return_value = [dict(base, **change)]
+                self.assertFalse(guard.capture(self.client, self.companion.build_key))
+
     def test_unlocked_or_new_draft_never_writes(self):
         session = self.client.champ_select.return_value
         session["actions"][0][0]["completed"] = False
@@ -195,12 +246,20 @@ class PanelTests(unittest.TestCase):
         self.call("set",control="import_auto_items",value=True)
         w = self.window
         w.snapshot = dict(phase="draft", draftKey=["Sett","TOP",875,23], queueId=420, locked=True)
-        w.shown_build = dict(revision="v", compatibility={"parts":{"items":{"ok": True}}})
+        w.shown_build = dict(revision="v", patch="16.24", compatibility={"parts":{"items":{"ok": True}}})
         self.assertFalse(w.auto_import.ready(1))
-        self.assertEqual(w.auto_import.ready(3), ("items",))
+        self.assertFalse(w.auto_import.ready(3))
+        self.assertEqual(self.call("read", model="autoImport")["data"]["handled"], [])
+        w.snapshot["gamePatch"] = "16.23"
+        self.assertFalse(w.auto_import.ready(4))
+        self.assertFalse(w.auto_import.ready(6))
+        w.snapshot["gamePatch"] = "16.24"
+        self.assertFalse(w.auto_import.ready(7))
+        self.assertEqual(self.call("read", model="autoImport")["data"]["gamePatch"], "16.24")
+        self.assertEqual(w.auto_import.ready(9), ("items",))
         w.auto_import.record(["items"])
         w.shown_build["revision"] = "x"
-        self.assertFalse(w.auto_import.ready(5))
+        self.assertFalse(w.auto_import.ready(9.5))
         self.assertFalse(w.auto_import.ready(10))
         w.snapshot["draftKey"][-1] = 24
         self.assertFalse(w.auto_import.ready(11))
@@ -217,7 +276,7 @@ class PanelTests(unittest.TestCase):
         build.update(revision="shown", spellNames=["Скачок", "Телепорт"], spellIds=[4,12],
                      compatibility={"parts":{key:{"ok":True} for key in ("items", "runes", "spells")}})
         draft = ["Viktor", "MIDDLE", 112, 15]
-        w.snapshot = dict(phase="draft", locked=True, queueId=420, draftKey=draft, flowGeneration=1,
+        w.snapshot = dict(phase="draft", locked=True, queueId=420, draftKey=draft, flowGeneration=1, gamePatch="16.23",
                           buildOptions={"pick":build}, draft={"gameId":15})
         w.paint_snapshot()
         w.set_draft_tab("build")

@@ -201,6 +201,23 @@ class RulesTests(unittest.TestCase):
 
 
 class PlaybackTests(unittest.TestCase):
+    def test_spending_point_finishes_current_phrase_but_drops_obsolete_queue(self):
+        started = Event()
+        class Backend:
+            def play(self, path, volume, stop):
+                started.set()
+                stop.wait(2)
+        player = ClipPlayer(Backend)
+        self.addCleanup(player.close)
+        player.submit("skills.mp3", "skills", 70)
+        self.assertTrue(started.wait(1))
+        player.submit("hoard.mp3", "hoard", 70)
+        player.retain(set())
+        self.assertFalse(player.pending)
+        self.assertFalse(player.cancelled.is_set())
+        player.stop()
+        self.assertTrue(player.cancelled.is_set())
+
     def test_stop_cancels_active_and_discards_pending(self):
         started, cancelled = Event(), Event()
         played = []
@@ -433,6 +450,29 @@ class ControllerTests(unittest.TestCase):
         self.deliver({"gameData": {}})
         self.player.stop.assert_called()
         self.player.submit.assert_not_called()
+
+    def test_one_lost_live_response_does_not_cut_speech_but_outage_stops_it(self):
+        self.enter()
+        self.deliver(snapshot(gold=2500))
+        self.player.reset_mock()
+        for missed in range(2):
+            self.assistant.after = 0
+            self.assistant.poll()
+            self.deliver(None)
+            self.player.submit.assert_not_called()
+            if not missed:
+                self.player.retain.assert_called_once_with(set())
+                self.player.stop.assert_not_called()
+        self.player.stop.assert_called_once()
+
+    def test_practice_does_not_repeat_unspent_point_every_twenty_seconds(self):
+        rules = VoiceRules(CATALOG)
+        raw = snapshot(t=50, level=2)
+        raw["gameData"]["gameMode"] = "PRACTICETOOL"
+        raw["activePlayer"]["abilities"]["Q"]["abilityLevel"] = 1
+        self.assertEqual(rules.tick(raw, "TOP", selected("skills")), ["skills"])
+        raw["gameData"]["gameTime"] = 71
+        self.assertEqual(rules.tick(raw, "TOP", selected("skills")), [])
 
     def test_changing_voice_rejects_an_already_running_live_request(self):
         self.enter()

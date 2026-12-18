@@ -35,13 +35,19 @@ SLOTS = {
 TREE = {perk: tree for tree, slots in SLOTS.items() for slot in slots for perk in slot}
 
 
-def valid_page(primary, secondary, perks, shards):
+def valid_primary_and_shards(primary, secondary, perks, shards):
     if primary not in SLOTS or secondary not in SLOTS or primary == secondary:
         return False
     if len(perks) != 6 or len(shards) != 3:
         return False
     if not all(perk in slot for perk, slot in zip(perks[:4], SLOTS[primary])):
         return False
-    secondary_rows = [slot for slot in SLOTS[secondary][1:] if any(p in slot for p in perks[4:])]
     shard_rows = ((5008, 5005, 5007), (5008, 5010, 5001), (5011, 5013, 5001))
-    return len(secondary_rows) == 2 and all(p in row for p, row in zip(shards, shard_rows))
+    return all(p in row for p, row in zip(shards, shard_rows))
+
+
+def valid_page(primary, secondary, perks, shards):
+    if not valid_primary_and_shards(primary, secondary, perks, shards):
+        return False
+    secondary_rows = [slot for slot in SLOTS[secondary][1:] if any(p in slot for p in perks[4:])]
+    return len(secondary_rows) == 2

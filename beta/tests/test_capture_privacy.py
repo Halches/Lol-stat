@@ -26,11 +26,49 @@ class CaptureTests(unittest.TestCase):
                 self.assertIsNone(overlay_tab.capture_frame(self.rect))
             read.assert_not_called()
             focus.side_effect = None
-            read.return_value = Image.new("RGB", self.rect[2:])
+            read.return_value = Image.new("RGB", self.rect[2:], "white")
             frame = (140, 60, 1200, 820, 240)
             with patch.object(overlay_tab, "find_frames", return_value=[frame]):
                 self.assertEqual(overlay_tab.capture_frame(self.rect), frame)
             self.assertEqual(read.call_args.args[:2], (91, (0, 0, 1920, 1080)))
+
+    def test_black_directx_frame_uses_only_same_window_and_region(self):
+        region = (620, 940, 300, 140)
+        with patch.object(game_capture, "_focused_window", return_value=self.window) as focus, \
+                patch.object(game_capture, "_read_client") as read:
+            hud = Image.new("RGB", region[2:], "white")
+            read.side_effect = [Image.new("RGB", region[2:]), hud]
+            self.assertIs(game_capture.capture_client(self.rect, region=region), hud)
+            self.assertEqual(read.call_count, 2)
+            self.assertEqual(read.call_args.args[:2], (91, region))
+            self.assertTrue(read.call_args.kwargs["render"])
+            for changed in (None, (91, 23, self.rect)):
+                focus.side_effect = [self.window, self.window, changed]
+                read.reset_mock()
+                read.side_effect = [Image.new("RGB", region[2:])]
+                self.assertIsNone(game_capture.capture_client(self.rect, region=region))
+                self.assertEqual(read.call_count, 1)
+
+    def test_print_window_returns_bottom_rows_only_and_discards_late_result(self):
+        for active in (True, False):
+            with patch.object(ctypes, "windll", create=True) as dll:
+                user, gdi = dll.user32, dll.gdi32
+                user.IsHungAppWindow.return_value = False
+                pixels = ctypes.create_string_buffer(b"".join(bytes((i,0,0,0)) for i in range(12)))
+                def allocate(source, header, palette, bits, file, offset):
+                    self.assertEqual((header._obj.width, header._obj.height), (4, -3))
+                    bits._obj.value = ctypes.addressof(pixels)
+                    return 13
+                gdi.CreateDIBSection.side_effect = allocate
+                gdi.CreateCompatibleDC.return_value = 12
+                image = game_capture._read_client(91, (2, 1, 2, 2), Mock(side_effect=[True, active]), render=True)
+                user.PrintWindow.assert_called_once_with(91, 12, 3)
+                user.GetDC.assert_called_once_with(91)
+                gdi.DeleteObject.assert_called_once_with(13)
+                if active:
+                    self.assertEqual([image.getpixel((x,y))[2] for y in range(2) for x in range(2)], [6,7,10,11])
+                else:
+                    self.assertIsNone(image)
 
     def test_cancelled_work_never_touches_the_window(self):
         reader, finder = quick_buy.QuickBuyReader(), overlay_tab.TabFrameFinder()

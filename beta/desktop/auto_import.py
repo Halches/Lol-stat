@@ -1,6 +1,7 @@
 """Выбор частей, защита от повторных записей и управление резервной копией."""
 from time import monotonic
 from PySide6.QtWidgets import QCheckBox, QGridLayout, QVBoxLayout
+from desktop.build_compatibility import normalize_patch
 from widgets import button, label, panel
 
 PARTS = {"runes": "Руны", "spells": "Заклинания призывателя", "items": "Предметы"}
@@ -72,6 +73,7 @@ class AutoImport:
 
     def state(self):
         return dict(enabled={part: box.isChecked() for part, box in self.toggles.items()},
+                    gamePatch=self.window.snapshot.get("gamePatch"),
                     handled=self.handled() if self.key() else [], pending=self.window.export_job is not None,
                     results=self.last if self.last_key == self.key() else [], protection=self.window.snapshot.get("runeGuard") or {})
 
@@ -105,8 +107,10 @@ class AutoImport:
         w = self.window
         snap = w.snapshot
         build = w.shown_build or {}
+        patch = normalize_patch(snap.get("gamePatch"))
         if (w.export_job or w.role_change_pending or snap.get("phase") != "draft" or not snap.get("locked")
                 or not self.key() or not build.get("revision") or snap.get("draftInterrupted")
+                or not patch or normalize_patch(build.get("patch")) != patch
                 or snap.get("queueId") not in (420, 440)):
             self.waiting = None
             return ()
