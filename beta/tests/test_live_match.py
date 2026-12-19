@@ -228,6 +228,31 @@ class NewSettingsTests(unittest.TestCase):
         self.call('overlay_position',overlay='metrics',reset=True)
         self.assertIsNone(self.call('read',model='overlays')['data']['positions']['metrics'])
 
+    def test_tab_capture_preserves_monitor_detection_when_returning_to_game(self):
+        import overlays
+        from desktop import game_capture
+        # Оставляем реальный вызов GetMonitorInfoW. Подменяем окно и чтение
+        # кадра, чтобы не захватывать экран и не зависеть от запущенной игры.
+        rect = (0, 0, 320, 240)
+        bounds = dict(x=0, y=0, width=320, height=240)
+        before = overlays.native.overlay_area(bounds)
+        self.assertFalse(before.isEmpty())
+        with patch.object(game_capture, "_focused_window", return_value=(91, 22, rect)), \
+             patch.object(game_capture, "_read_client", return_value=None), \
+             patch.object(overlays.native, "scoreboard_key", return_value=False):
+            game_capture.capture_client(rect, tab=True)
+        self.assertEqual(overlays.native.overlay_area(bounds), before)
+        controls = self.window.overlays
+        with patch.object(overlays, "foreground_game", side_effect=[None, bounds]), \
+             patch.object(overlays.native, "scoreboard_key", return_value=False):
+            controls.timer.start(75)
+            controls.sync()
+            self.assertFalse(self.call("read", model="overlays")["data"]["tab"]["gameForeground"])
+            controls.sync()
+            tab = self.call("read", model="overlays")["data"]["tab"]
+            self.assertTrue(tab["gameForeground"])
+            self.assertEqual(tab["reasonCode"], "key_released")
+
     def test_tab_api_explains_disabled_and_released_key_without_game_actions(self):
         import overlays
         controls=self.window.overlays

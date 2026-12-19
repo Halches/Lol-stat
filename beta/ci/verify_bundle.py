@@ -19,6 +19,8 @@ def audit(path):
     pack = CArchiveReader(str(path))
     names = {n.replace("\\", "/"): n for n in pack.toc}
     modules = pack.open_embedded_archive("PYZ.pyz").toc
+    check("desktop.native" in modules and "native" not in modules,
+          "Оверлеи и захват Tab должны использовать единую привязку Win32 из desktop.native")
     for module in ("desktop.app_version", "desktop.update_service", "automation", "ui_api",
                    "desktop.live_overlays", "desktop.local_access", "desktop.game_capture", "riot_ca"):
         check(module in modules, "Не включён модуль " + module)

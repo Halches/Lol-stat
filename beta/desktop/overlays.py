@@ -13,10 +13,8 @@ from PySide6.QtWidgets import (
 )
 
 from worker import DDRAGON, foreground_game
-if __package__:
-    from . import native
-else:
-    import native
+# Как и захват Tab, используем один тип MonitorInfo для общей функции Win32.
+from desktop import native
 from overlay_samples import SampleCard, ScoreboardDecoration, metric_rows
 from desktop.overlay_geometry import free_side, regions, near_map, nearest_gap
 from desktop.overlay_status import diagnostics, LIMITED
