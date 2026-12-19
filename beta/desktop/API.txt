@@ -500,6 +500,9 @@ read model=assistant также возвращает error и textActive для 
 read model=overlays.tab: state=hidden/searching/attached, frame, confidence,
 columns (распознанные чемпионы слева/справа), ownLeft, gold в порядке экрана
 и differences в пользу своей команды. Неопознанная строка имеет null.
+В активном матче с включённым Tab после отпускания клавиши и возврата
+в игру поле tab.gameForeground снова равно true, tab.reasonCode равно
+key_released. Видимость остальных карточек проверяйте в visible.
 Положение Tab вычисляется по реальной рамке; overlay_position для tab запрещён.
 Позиции остальных карточек сохраняются между матчами и перезапусками
 в долях свободной области игрового окна (0..1). overlay_position использует
