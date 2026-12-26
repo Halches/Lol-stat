@@ -1,8 +1,12 @@
 """Windows shell for the beta companion."""
 import re
 import sys
+from pathlib import Path
 from time import monotonic
 from urllib.parse import urlsplit
+
+if __name__ == "__main__" and not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from PySide6.QtCore import QEvent, QMargins, QRect, QSettings, QSignalBlocker, QSize, QStringListModel, Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QIcon, QPixmap
@@ -35,7 +39,7 @@ from navigation import navigation_icon
 from desktop.live_overlays import LiveFeed, overlay_context
 from journal_pages import JournalBanner, ProfileRail
 from desktop.champion_pages import ChampionJournal, TierList, ModeMenu
-from desktop.champion_stats import MODES
+from desktop.champion_stats import mode_matches
 from desktop.formula_host import FormulaHost
 from desktop.formulas import FormulasPage
 
@@ -259,7 +263,7 @@ class Window(QWidget):
         self.assistant.changed.connect(self.update_assistant_button)
         self.update_assistant_button()
         self.updates_page = UpdatePage(
-            self.settings, lambda: self.is_home() and self.export_job is None,
+            self.settings, self.can_restart,
             running=not self.probe and "--smoke" not in sys.argv)
         self.updates_page.restart.connect(self.close)
         self.updates_page.changed.connect(self.update_update_notice)
@@ -610,14 +614,13 @@ class Window(QWidget):
         self.profile_rail.populate(profile, summary if profile.get("historyAvailable") else None)
 
     def open_champion_history(self, champion):
-        self.show_home_page("history")
-        self.match_history.set_champion_filter(champion)
         mode = self.champions_page.mode.currentData()
-        queues = MODES[mode][1] if mode in MODES else set()
-        choices = [q for q in queues if self.match_history.filter_queue.findData(q) >= 0]
-        self.match_history.filter_queue.setCurrentIndex(
-            self.match_history.filter_queue.findData(choices[0]) if len(choices) == 1 else 0)
-        self.match_history.filter_result.setCurrentIndex(0)
+        profile = self.snapshot.get("homeProfile") or {}
+        if (not self.is_home() or mode in ("mastery", "synergy")
+                or not any(row.get("portrait") == champion for row in mode_matches(profile.get("matches", []), mode))):
+            return
+        self.match_history.select_champion(champion, mode)
+        self.show_home_page("history")
 
     def journal_action(self):
         if self.home_page in {"overview", "champions"}:
@@ -1303,6 +1306,12 @@ class Window(QWidget):
     def is_home(self):
         return self.snapshot.get("home", self.snapshot.get("phase", "offline") in HOME_PHASES)
 
+    def can_restart(self):
+        return (self.is_home() and self.export_job is None
+                and self.snapshot.get("phase") in HOME_PHASES
+                and not self.snapshot.get("pollFailed")
+                and self.companion.restart_allowed() is True)
+
     def current_preview_target(self):
         champion = self.champion_index.get(self.champion_input.text().strip().casefold())
         return champion, self.role_input.currentData()
@@ -1438,10 +1447,12 @@ class Window(QWidget):
         draft_key = self.snapshot.get("draftKey")
         draft_id = draft_key[3] if draft_key else None
         parts = selected_parts or (("runes",) if restore else manual_import_parts(self.shown_build, spells_only))
+        if not parts:
+            return
         self.auto_import.record(parts)
         self.pending_build = (self.flow_generation, draft_key, self.shown_build) if "items" in parts else None
         self.set_notice("Автоимпорт…" if selected_parts else "Импортируем…", draft_key=draft_key)
-        extra = {"selected_parts": parts, "restore": restore} if selected_parts or restore else {}
+        extra = {"selected_parts": parts, "restore": restore} if selected_parts or restore else {"manual_parts": parts}
         self.export_job = self.executor.submit_priority(
             0, self.companion.export, draft_key, self.choice, spells_only,
             revision=(self.shown_build or {}).get("revision", ""), **extra,
@@ -1505,7 +1516,7 @@ class Window(QWidget):
             try:
                 self.snapshot = job.result()
             except SOURCE_ERRORS:
-                self.snapshot = {"phase": "offline"}
+                self.snapshot = {"phase": "offline", "pollFailed": True}
             role_changed, self.role_change_pending = self.role_change_pending, False
             if role_changed:
                 self.paint_draft_action_result()
@@ -1522,6 +1533,24 @@ class Window(QWidget):
             self.connection_retry_running = True
         self.job = self.executor.submit(self.companion.snapshot, **options)
 
+    def current_profile_account(self):
+        # Запрос профиля выполняется в другом потоке. Сверяем сеанс и снимок
+        # перед записью, не передавая служебный ключ аккаунта в локальный API.
+        owner = getattr(self.companion, "home_profile", None)
+        if not isinstance(owner, dict) or not isinstance(owner.get("_accountKey"), str):
+            return None
+        generation = getattr(self.companion, "flow_generation", None)
+        if type(generation) is int and generation != self.snapshot.get("flowGeneration"):
+            return None
+        if (getattr(self.companion, "profile_cached", False) is True
+                or (self.snapshot.get("connection") or {}).get("profileCached")):
+            return None
+        if self.is_home():
+            profile = self.snapshot.get("homeProfile") or {}
+            if not profile or profile.get("profile") != owner.get("profile") or profile.get("matches") != owner.get("matches"):
+                return None
+        return owner["_accountKey"]
+
     def paint_snapshot(self):
         connection = self.snapshot.get("connection") or {}
         if connection.get("profileCached") and not self.profile_memory.allows_cached(self.snapshot.get("homeProfile")):
@@ -1530,6 +1559,11 @@ class Window(QWidget):
                                                  savedAt=None, history="unavailable"))
         self.update_preview_context()
         phase = self.snapshot.get("phase")
+        home = self.is_home()
+        self.coach.setEnabled(home)
+        if not home and (self.coach.rows or self.coach.account) and not self.coach.bound():
+            self.coach.populate({}, None)
+        leaving_home = self.home_active and not home
         drafting = phase in DRAFT_PHASES
         if self.notice_draft_key is not None and (not drafting or self.notice_draft_key != self.snapshot.get("draftKey")):
             self.set_notice("")
@@ -1554,17 +1588,16 @@ class Window(QWidget):
                     card.role_icon.setEnabled(can_change_role)
         else:
             self.import_timer.hide()
-        home = self.is_home()
         self.update_champion_index()
         self.formulas_page.setEnabled(home and phase in HOME_PHASES)
         self.set_home_active(home)
         self.preview_button.setEnabled(self.preview_job is None)
-        if home:
-            self.update_home_status()
-            self.latest_match = self.snapshot.get("latestMatch")
-            profile = self.snapshot.get("homeProfile") or {}
-            account = (getattr(self.companion, "home_profile", None) or {}).get("_accountKey")
-            self.coach.populate(profile, account if profile and isinstance(account, str) else None)
+        if home or leaving_home:
+            profile = (self.snapshot.get("homeProfile") or {}) if home else {}
+            self.latest_match = self.snapshot.get("latestMatch") if home else None
+            if home:
+                self.update_home_status()
+                self.coach.populate(profile, self.current_profile_account(), current_account=self.current_profile_account)
             self.dashboard.populate(profile, connection_view(self.snapshot))
             self.dashboard.retry.setEnabled(not self.connection_retry_pending and not self.connection_retry_running
                                             and self.export_job is None
@@ -1675,8 +1708,8 @@ class Window(QWidget):
         spells = build.get("spellNames", []) if build else []
         compatibility = (build or {}).get('compatibility') or {}
         checked_parts = compatibility.get('parts') or {}
-        can_apply_loadout = any(checked_parts.get(part, {'ok': True})['ok'] for part in ('runes', 'items'))
-        can_apply_spells = checked_parts.get('spells', {'ok': True})['ok']
+        parts = manual_import_parts(build, False)
+        can_apply_spells = bool(manual_import_parts(build, True))
         can_import = bool(self.snapshot.get("locked")) and self.export_job is None and not self.role_change_pending
         for key, option in self.choices.items():
             option.setChecked(choice == key)
@@ -1684,11 +1717,13 @@ class Window(QWidget):
             option.setEnabled(self.export_job is None and not self.role_change_pending)
             option.setToolTip((options.get(key) or {}).get("source", ""))
         self.import_button.setVisible(phase == "draft")
-        self.import_button.setEnabled(can_import and can_apply_loadout)
-        can_import_runes = (build or {}).get("canImportRunes", True) and checked_parts.get('runes', {'ok': True})['ok']
-        can_import_items = (build or {}).get('canImportItems', True) and checked_parts.get('items', {'ok': True})['ok']
-        self.import_button.setText('Импортировать руны и предметы' if can_import_runes and can_import_items else
-                                   'Импортировать руны' if can_import_runes else 'Импортировать предметы')
+        self.import_button.setEnabled(can_import and bool(parts))
+        self.import_button.setText({
+            ("runes", "items"): "Импортировать руны и предметы",
+            ("runes",): "Импортировать руны",
+            ("items",): "Импортировать предметы",
+            (): "Импорт недоступен",
+        }[parts])
         lock_hint = "Зафиксируйте чемпиона в клиенте LoL, чтобы применить сборку."
         awaiting_lock = phase == "draft" and not self.snapshot.get("locked") and not self.snapshot.get("draftInterrupted")
         if reserve:
@@ -1700,8 +1735,7 @@ class Window(QWidget):
         hint = lock_hint if awaiting_lock else ' '.join(dict.fromkeys(explanations))
         self.import_hint.setText(hint)
         self.import_hint.setVisible(bool(hint))
-        self.import_button.setToolTip(lock_hint if awaiting_lock else (
-            "" if can_import_runes else "В истории матча нет осколков для импорта рун."))
+        self.import_button.setToolTip(hint if awaiting_lock or len(parts) < 2 else "")
         self.spell_button.setToolTip(lock_hint if awaiting_lock else "")
         self.spell_button.setVisible(phase == "draft" and bool(spells))
         self.spell_button.setEnabled(can_import and can_apply_spells)

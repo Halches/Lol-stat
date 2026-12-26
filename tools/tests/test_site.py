@@ -17,7 +17,6 @@ ROOT = TOOLS.parent
 with patch.object(sys, 'path', [str(TOOLS), *sys.path]):
     import fetch
     import players
-    import site_data
 
 
 def completed(mid):
@@ -107,6 +106,7 @@ const document={
                 patch.dict(os.environ, {'OUT': 'site'}, clear=True), \
                 patch.object(players, 'puuids', return_value={'test': 'synthetic'}), \
                 patch.object(players, 'NAMES', {'test': 'Test#1234'}), \
+                patch.object(sys, 'path', [str(TOOLS), *sys.path]), \
                 patch.object(sys, 'argv', ['build.py']), patch('site_http.riot_json') as request:
             Path('dd').mkdir()
             Path('dd/ver').write_text('16.1')
@@ -159,6 +159,7 @@ const document={
                      ])}]
         with tempfile.TemporaryDirectory(dir=TOOLS) as folder, chdir(folder), \
                 patch.dict(os.environ, {}, clear=True), patch.object(players, 'puuids', return_value={'test': 'synthetic'}), \
+                patch.object(sys, 'path', [str(TOOLS), *sys.path]), \
                 patch('time.sleep'), patch('site_http.riot_json', side_effect=responses) as request:
             runpy.run_path(str(TOOLS / 'arena.py'), run_name='__main__')
             games = json.loads(Path('arena.json').read_bytes())

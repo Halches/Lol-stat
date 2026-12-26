@@ -39,7 +39,7 @@ class UIRegistry:
             if isValid(widget):
                 roots[f"overlay_card_{key}"] = widget
         for dialog in self.window.findChildren(QDialog):
-            if isValid(dialog):
+            if isValid(dialog) and not dialog.property("automationRetired"):
                 key = dialog.property("automationWindowId")
                 if not key:
                     key = f"dialog_{next(self.ids)}"
@@ -78,10 +78,10 @@ class UIRegistry:
             return "scroll"
         return None
 
-    def collect(self):
+    def collect(self, roots=None):
         result = {key: entry for key, entry in self.manual.items() if isValid(entry[1])}
         known = {widget for _label, widget, _kind in result.values()}
-        for root_name, root in self.roots().items():
+        for root_name, root in (roots or self.roots()).items():
             for widget in [root, *root.findChildren(QWidget)]:
                 kind = self.kind(widget)
                 if not kind or widget in known or self.internal(widget):
@@ -98,8 +98,8 @@ class UIRegistry:
                 known.add(widget)
         return result
 
-    def scope(self, widget):
-        for key, root in self.roots().items():
+    def scope(self, widget, roots=None):
+        for key, root in (roots or self.roots()).items():
             if key != "main" and (widget is root or root.isAncestorOf(widget)):
                 return key
         for name, view in getattr(self.window, "home_views", {}).items():
@@ -115,7 +115,21 @@ class UIRegistry:
         top = widget.window()
         return top.isVisible() and widget.isVisibleTo(top)
 
-    def entry(self, key, title, widget, kind):
+    @staticmethod
+    def modal_blocked(target=None):
+        modal = QApplication.activeModalWidget()
+        return modal is not None and target is not modal
+
+    def check_modal(self, target=None):
+        if self.modal_blocked(target):
+            raise UIError("modal_open", "Сначала завершите действие в модальном окне.")
+
+    def enabled(self, key, widget):
+        # Рабочий поток может уже сменить профиль до очередной отрисовки.
+        return widget.isEnabled() and (key not in ("coach_start", "coach_stop", "coach_goal")
+                                       or self.window.coach.can_edit_goal())
+
+    def entry(self, key, title, widget, kind, roots=None):
         top = widget.window()
         available = self.available(widget)
         actions = ["read", "focus"]
@@ -130,8 +144,8 @@ class UIRegistry:
         if kind == "scroll":
             actions.append("scroll")
         result = {"id": key, "label": title, "kind": kind, "actions": actions,
-                  "scope": self.scope(widget), "visible": available and not top.isMinimized(),
-                  "available": available, "enabled": widget.isEnabled(),
+                  "scope": self.scope(widget, roots), "visible": available and not top.isMinimized(),
+                  "available": available, "enabled": self.enabled(key, widget),
                   "tooltip": widget.toolTip(), "description": widget.accessibleDescription(),
                   "stableId": not key.startswith("auto_")}
         if isinstance(widget, QAbstractButton):
@@ -180,7 +194,7 @@ class UIRegistry:
                 result["bounds"] = {"x": point.x(), "y": point.y(), "width": widget.width(), "height": widget.height()}
         if not available:
             result["unavailableReason"] = "Hidden page, dialog or overlay. Navigate there or explicitly use allowHidden."
-        elif not widget.isEnabled():
+        elif not result["enabled"]:
             result["unavailableReason"] = "Disabled by the current application state. Read status and tooltip."
         if self.access:
             if reason := self.access.control_denial(key):
@@ -192,11 +206,15 @@ class UIRegistry:
             elif key == "site_auto_review" and not result["value"]:
                 result.update(actions=["read"], enabled=False,
                               unavailableReason="Включить автоматический переход можно только в самом окне.")
+        if self.modal_blocked(top):
+            result.update(actions=["read"], enabled=False,
+                          unavailableReason="Сначала завершите действие в модальном окне.")
         return result
 
-    def catalog(self, request=None):
+    def catalog(self, request=None, *, roots=None):
         request = request or {}
-        entries = [self.entry(key, *entry) for key, entry in self.collect().items()]
+        roots = roots or self.roots()
+        entries = [self.entry(key, *entry, roots) for key, entry in self.collect(roots).items()]
         query, scope = request.get("query", ""), request.get("scope")
         if not isinstance(query, str):
             raise UIError("invalid_value", "query must be a string.")
@@ -208,10 +226,10 @@ class UIRegistry:
                 and (not request.get("visibleOnly") or entry["visible"])
                 and (not query or query.casefold() in " ".join(str(entry.get(k, "")) for k in ("id", "label", "text", "tooltip")).casefold())]
 
-    def texts(self, scope=None):
+    def texts(self, scope=None, *, roots=None):
         if scope is not None and not isinstance(scope, str):
             raise UIError("invalid_value", "scope must be a string.")
-        roots = self.roots()
+        roots = roots or self.roots()
         if scope in getattr(self.window, "home_views", {}):
             roots = {scope: self.window.home_views[scope]}
         elif scope == "draft" and isinstance(getattr(self.window, "draft_screen", None), QWidget):
@@ -234,16 +252,17 @@ class UIRegistry:
                                    "description": widget.accessibleDescription()})
         return result
 
-    def windows(self):
+    def windows(self, *, roots=None):
         return [{"id": key, "title": w.windowTitle() or w.accessibleName(), "visible": w.isVisible(),
                  "minimized": w.isMinimized(), "active": w.isActiveWindow(),
                  "actions": [op for op in ("read", "restore", "activate", "minimize", "resize", "close")
                              if not self.access or not self.access.denial("window", op)]
-                 if key == "main" or isinstance(w, QDialog) else ["read"]}
-                for key, w in self.roots().items()]
+                 if (key == "main" or isinstance(w, QDialog)) and not self.modal_blocked(w) else ["read"]}
+                for key, w in (roots or self.roots()).items()]
 
     def operate(self, request):
-        controls = self.collect()
+        roots = self.roots()
+        controls = self.collect(roots)
         key, method = request.get("control"), request["method"]
         if not isinstance(key, str) or key not in controls:
             raise UIError("unknown_control", "Read describe/state for the current control IDs.")
@@ -251,15 +270,13 @@ class UIRegistry:
             raise UIError("invalid_value", "allowHidden must be boolean.")
         title, widget, kind = controls[key]
         if method == "read":
-            return self.entry(key, title, widget, kind)
+            return self.entry(key, title, widget, kind, roots)
         if self.access and (reason := self.access.control_denial(key)):
             raise UIError("permission_denied", reason)
-        modal = QApplication.activeModalWidget()
-        if modal is not None and widget.window() is not modal:
-            raise UIError("modal_open", "Close or complete the application's modal dialog first.")
+        self.check_modal(widget.window())
         if not self.available(widget) and not request.get("allowHidden", False):
             raise UIError("control_hidden", "Navigate to this control or explicitly use allowHidden for background operation.")
-        if not widget.isEnabled():
+        if not self.enabled(key, widget):
             raise UIError("control_disabled", "This control is disabled in the current application state.")
         if self.access and key == "site_auto_review":
             if method == "click" and not widget.isChecked() or method == "set" and request.get("value") is True:

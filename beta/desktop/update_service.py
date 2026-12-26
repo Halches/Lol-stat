@@ -273,7 +273,7 @@ def launch_installer(download):
     shutil.copy2(sys.executable, helper)
     candidate = folder / "new.exe"
     shutil.copy2(download["candidate"], candidate)
-    manifest = dict(download, folder=str(folder), candidate=str(candidate), target=str(target),
+    manifest = dict(download, folder=str(folder), candidate=str(candidate), target=str(target), completionRequired=True,
                     parent_pid=os.getpid(), previous=file_digest(target), args=[])
     manifest_path = folder / "transaction.json"
     payload = json.dumps(manifest, ensure_ascii=False).encode("utf-8")
@@ -396,6 +396,59 @@ def transaction_bytes(folder):
     return payload
 
 
+def cleanup_updates():
+    """Удаляем лишь проверенные копии завершённых обновлений этого EXE."""
+    root = update_root()
+    target = Path(sys.executable).resolve()
+    result = {"status": "done", "removed": 0, "bytes": 0, "skipped": 0}
+    if root.resolve() != root or target.is_relative_to(root):
+        return dict(result, status="skipped")
+    completed = []
+    for folder in root.glob("*/install-*"):
+        try:
+            check_transaction_folder(folder)
+            receipt = folder / "started"
+            if (not receipt.is_file() or receipt.resolve() != receipt or receipt.stat().st_size > 2048
+                    or any((folder / name).exists() for name in ("cancel", "error.txt"))):
+                continue
+            manifest = json.loads(transaction_bytes(folder))
+            # У старых установщиков не было отметки complete. Пока не истёк
+            # интервал подтверждения запуска, их файлы тоже могут быть заняты.
+            if not (folder / "complete").is_file() and (
+                    manifest.get("completionRequired") or time.time() - receipt.stat().st_mtime < 40):
+                continue
+            started = json.loads(receipt.read_bytes())
+            if (not isinstance(started, dict) or started.get("version") != manifest["version"]
+                    or Path(manifest["target"]) != target or Path(manifest["folder"]) != folder
+                    or Path(manifest["candidate"]) != folder / "new.exe"
+                    or not version_number(manifest["version"]) or version_number(manifest["version"]) > version_number(VERSION)
+                    or not all(re.fullmatch("[a-f0-9]{64}", manifest[key]) for key in ("digest", "previous"))):
+                continue
+            completed.append((receipt.stat().st_mtime_ns, folder, manifest))
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, RecursionError, UpdateError):
+            result["skipped"] += 1
+    keep_backup = True
+    for _, folder, manifest in sorted(completed, reverse=True):
+        for path, field in ((folder / "previous.exe", "previous"), (folder / "installer.exe", "previous"),
+                            (folder / "new.exe", "digest"), (folder.parent / "new.exe", "digest")):
+            try:
+                if not path.is_file():
+                    continue
+                if path.resolve() != path or file_digest(path) != manifest[field]:
+                    result["skipped"] += 1
+                    continue
+                if path.name == "previous.exe" and keep_backup:
+                    keep_backup = False
+                    continue
+                size = path.stat().st_size
+                path.unlink()
+                result["removed"] += 1
+                result["bytes"] += size
+            except OSError:
+                result["skipped"] += 1
+    return result
+
+
 def confirm_startup():
     if "--update-receipt" not in sys.argv:
         return
@@ -469,6 +522,11 @@ def apply_update(manifest_path):
         if (folder / "cancel").exists():
             raise UpdateError("Установка отменена.")
         replace_and_restart(manifest)
+        try:
+            (folder / "complete").touch(exist_ok=False)
+        except OSError:
+            # Успешный запуск не отменяем из-за сбоя обслуживания кэша.
+            pass
         return 0
     except Exception as error:
         detail = str(error) if isinstance(error, UpdateError) else "Не удалось завершить обновление."

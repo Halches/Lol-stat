@@ -1,6 +1,6 @@
 """Qt profile dashboard and recent-match cards."""
 
-from PySide6.QtCore import QDateTime, QPointF, QRect, QRectF, Qt
+from PySide6.QtCore import QDateTime, QPointF, QRect, QRectF, QSignalBlocker, Qt
 from PySide6.QtGui import QColor, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap
 from PySide6.QtWidgets import QBoxLayout, QComboBox, QGridLayout, QHBoxLayout, QLabel, QLineEdit, QSizePolicy, QVBoxLayout, QWidget
 
@@ -9,7 +9,7 @@ from desktop.champion_stats import MODES
 from dashboard_charts import MONTHS, RANK_NAMES, MonthChart, RankChart, ResultBar, rank_emblem
 from widgets import button, icon_label, label, panel
 from worker import DDRAGON
-from match_history import history_match, journal_profile
+from match_history import history_match, journal_profile, match_result
 from connection import connection_view
 from navigation import navigation_icon
 from palette import ACCENT, BAD, GOOD, LINE, MUTED, PANEL
@@ -18,6 +18,7 @@ from palette import ACCENT, BAD, GOOD, LINE, MUTED, PANEL
 QUEUE_NAMES = {420: "Solo/Duo", 440: "Flex", 400: "Обычная", 430: "Обычная", 450: "ARAM",
                480: "Быстрая игра", 490: "Быстрая игра", 1700: "Арена", 2400: "ARAM: Хаос"}
 QUEUE_NAMES.update({queue: name for name, queues in MODES.values() for queue in queues if queue not in QUEUE_NAMES})
+QUEUE_GROUPS = {f"mode:{mode}": queues for mode, (_, queues) in MODES.items() if len(queues) > 1}
 OVERVIEW_MATCHES = 3
 HISTORY_PAGE = 12
 SUMMARY_RECENT = 20
@@ -37,14 +38,20 @@ def match_cs_rate(item):
     return cs * 60 / duration if valid_count(cs) and type(duration) is int and duration > 0 else None
 
 
-def filter_matches(matches, champion="", result="all", queue="all"):
+def queue_ids(queue):
+    return set() if queue == "all" else QUEUE_GROUPS.get(queue, {queue})
+
+
+def filter_matches(matches, champion="", result="all", queue="all", *, exact_champion=None):
     """Apply the same history criteria to the current snapshot or visible list."""
     champion = str(champion or "").strip().casefold()
+    queues = queue_ids(queue)
     return [item for item in matches if history_match(item)
-            and (not champion or any(champion in str(item.get(key) or "").casefold()
+            and (item.get("portrait") == exact_champion if exact_champion else
+                 not champion or any(champion in str(item.get(key) or "").casefold()
                                      for key in ("champion", "portrait")))
-            and (result == "all" or item.get("win") is (result == "win"))
-            and (queue == "all" or item.get("queue") == queue)]
+            and (result == "all" or match_result(item) is (result == "win"))
+            and (not queues or item.get("queue") in queues)]
 
 
 def summarize_matches(matches, period="recent", *, available=False, has_more=False):
@@ -52,10 +59,11 @@ def summarize_matches(matches, period="recent", *, available=False, has_more=Fal
     if period not in {"recent", "all"}:
         raise ValueError("Unknown summary period")
     rows = list(matches[:SUMMARY_RECENT] if period == "recent" else matches)
-    results = [item["win"] for item in rows if type(item.get("win")) is bool]
-    kdas = [values for item in rows if (values := match_kda(item)) is not None]
-    cs_rows = [item for item in rows if valid_count(item.get("cs"))]
-    rate_rows = [item for item in rows if match_cs_rate(item) is not None]
+    played = [item for item in rows if not item.get("remake")]
+    results = [result for item in played if (result := match_result(item)) is not None]
+    kdas = [values for item in played if (values := match_kda(item)) is not None]
+    cs_rows = [item for item in played if valid_count(item.get("cs"))]
+    rate_rows = [item for item in played if match_cs_rate(item) is not None]
     kills, deaths, assists = (sum(values[i] for values in kdas) for i in range(3))
     trend_rows = list(reversed(rows[:SUMMARY_RECENT]))
     activity = {}
@@ -73,9 +81,11 @@ def summarize_matches(matches, period="recent", *, available=False, has_more=Fal
             "csGames": len(cs_rows),
             "csPerMinute": sum(item["cs"] for item in rate_rows) * 60 / sum(item["duration"] for item in rate_rows) if rate_rows else None,
             "csPerMinuteGames": len(rate_rows), "historyAvailable": bool(available), "hasMore": bool(has_more),
-            "trends": {"win": [item.get("win") if type(item.get("win")) is bool else None for item in trend_rows],
-                       "kda": [(values[0] + values[2]) / max(1, values[1]) if (values := match_kda(item)) is not None else None for item in trend_rows],
-                       "csPerMinute": [match_cs_rate(item) for item in trend_rows],
+            "trends": {"win": [match_result(item) for item in trend_rows],
+                       "kda": [(values[0] + values[2]) / max(1, values[1])
+                               if not item.get("remake") and (values := match_kda(item)) is not None else None
+                               for item in trend_rows],
+                       "csPerMinute": [match_cs_rate(item) if not item.get("remake") else None for item in trend_rows],
                        "games": [{"date": day, "games": activity[day]} for day in sorted(activity)]}}
 
 
@@ -328,7 +338,7 @@ class MatchCard(QWidget):
         self.splash_url = f"{DDRAGON}/cdn/img/champion/splash/{key}_0.jpg" if key else ""
         self.portrait_url = f"{DDRAGON}/cdn/{patch}/img/champion/{key}.png" if key and patch else ""
         self.initials = champion[:2].upper() if key else "—"
-        win = item.get("win")
+        win = match_result(item)
         color = GOOD if win is True else BAD if win is False else MUTED
         self.edge = QColor(color)
 
@@ -344,7 +354,8 @@ class MatchCard(QWidget):
         title = QHBoxLayout()
         title.setSpacing(10)
         title.addWidget(label(champion, "dashboardMatchName", wrap=True))
-        result = label("Победа" if win is True else "Поражение" if win is False else "Нет результата", "dashboardOutcome")
+        outcome = "Ремейк" if item.get("remake") else "Победа" if win is True else "Поражение" if win is False else "Нет результата"
+        result = label(outcome, "dashboardOutcome")
         result.setStyleSheet(f"color: {color};")
         title.addWidget(result)
         title.addStretch()
@@ -458,6 +469,7 @@ class MatchList(QWidget):
         self.visible_limit = self.limit
         self.matches = []
         self.filtered_matches = []
+        self.exact_champion = None
         self.has_more = False
         self.available = False
         self.rows = []
@@ -507,7 +519,8 @@ class MatchList(QWidget):
             results.addWidget(self.results, 2)
             results.addWidget(self.outcomes)
             layout.addLayout(results)
-            self.filter_champion.textChanged.connect(self.apply_filters)
+            self.filter_champion.textChanged.connect(self.search_edited)
+            self.filter_champion.textEdited.connect(self.release_exact_filter)
             self.filter_result.currentIndexChanged.connect(self.apply_filters)
             self.filter_queue.currentIndexChanged.connect(self.apply_filters)
         self.cards = QVBoxLayout()
@@ -525,22 +538,32 @@ class MatchList(QWidget):
         self.has_more, self.available = bool(has_more), bool(available)
         if not self.overview:
             selected = self.filter_queue.currentData()
-            choices = sorted({item["queue"] for item in self.matches if type(item.get("queue")) is int})
+            available_queues = {item["queue"] for item in self.matches}
+            groups = [key for key, queues in QUEUE_GROUPS.items() if queues & available_queues]
+            choices = sorted(available_queues) + groups
             current = [self.filter_queue.itemData(index) for index in range(1, self.filter_queue.count())]
             if choices != current:
                 self.filter_queue.blockSignals(True)
                 self.filter_queue.clear()
                 self.filter_queue.addItem("Все режимы", "all")
                 for queue in choices:
-                    self.filter_queue.addItem(QUEUE_NAMES.get(queue, f"Режим {queue}"), queue)
+                    if queue in QUEUE_GROUPS:
+                        name = MODES[queue.split(":")[1]][0] + " · все очереди"
+                    else:
+                        name = QUEUE_NAMES.get(queue, f"Режим {queue}")
+                        if any(queue in QUEUE_GROUPS[g] for g in groups):
+                            name += f" · {queue}"
+                    self.filter_queue.addItem(name, queue)
                 self.filter_queue.setCurrentIndex(max(0, self.filter_queue.findData(selected)))
                 self.filter_queue.blockSignals(False)
         self.render_matches()
 
     def filter_state(self):
+        queue = self.filter_queue.currentData() if not self.overview else "all"
         return {"champion": self.filter_champion.text() if not self.overview else "",
+                "exactChampion": self.exact_champion,
                 "result": self.filter_result.currentData() if not self.overview else "all",
-                "queue": self.filter_queue.currentData() if not self.overview else "all",
+                "queue": queue, "queueIds": sorted(queue_ids(queue)),
                 "loaded": len(self.matches), "matched": len(self.filtered_matches), "shown": len(self.rows),
                 "hasMore": self.has_more, "available": self.available, "pageSize": HISTORY_PAGE,
                 "requested": self.limit, "incomplete": self.has_more}
@@ -548,6 +571,31 @@ class MatchList(QWidget):
     def set_champion_filter(self, key):
         if not self.overview:
             self.filter_champion.setText(str(key or ""))
+            self.release_exact_filter()
+
+    def search_edited(self):
+        self.exact_champion = None
+        self.filter_champion.setToolTip("")
+        self.apply_filters()
+
+    def release_exact_filter(self):
+        # Ручная замена выделенного текста тем же ключом не меняет textChanged.
+        if self.exact_champion:
+            self.search_edited()
+
+    def select_champion(self, key, mode):
+        queues = MODES[mode][1] if mode in MODES else set()
+        queue = f"mode:{mode}" if len(queues) > 1 else next(iter(queues), "all")
+        index = self.filter_queue.findData(queue)
+        if index < 0:
+            return
+        with QSignalBlocker(self.filter_champion), QSignalBlocker(self.filter_queue), QSignalBlocker(self.filter_result):
+            self.exact_champion = key
+            self.filter_champion.setText(key)
+            self.filter_champion.setToolTip("Выбран один чемпион. Измените текст для поиска по части имени.")
+            self.filter_queue.setCurrentIndex(index)
+            self.filter_result.setCurrentIndex(0)
+        self.apply_filters()
 
     def apply_filters(self):
         self.visible_limit = OVERVIEW_MATCHES if self.overview else HISTORY_PAGE
@@ -555,7 +603,8 @@ class MatchList(QWidget):
 
     def render_matches(self):
         state = self.filter_state()
-        self.filtered_matches = filter_matches(self.matches, state["champion"], state["result"], state["queue"])
+        self.filtered_matches = filter_matches(self.matches, state["champion"], state["result"], state["queue"],
+                                               exact_champion=state["exactChampion"])
         if not self.overview:
             summary = summarize_matches(self.filtered_matches, "all", available=self.available)
             self.matched.setText(f"Матчи: {summary['games']} из {len(self.matches)}")

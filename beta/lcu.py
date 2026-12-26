@@ -1,5 +1,6 @@
 # Связь с клиентом LoL (LCU) и с игрой (Live Client Data). Только чтение, кроме импорта рун, заклинаний и наборов предметов.
 import base64, json, os, re, ssl, subprocess, urllib.error, urllib.parse
+from copy import deepcopy
 from http.client import HTTPSConnection
 from pathlib import Path
 import uuid
@@ -18,6 +19,7 @@ LOCAL_IP = "127.0.0.1"
 LIVE_URL = "https://127.0.0.1:2999/liveclientdata/allgamedata"
 LCU_BYTES = 16_000_000
 LIVE_BYTES = 2_000_000
+ITEM_SETS_CHANGED = 'Наборы предметов изменились в клиенте. Импорт отменён, проверьте список.'
 WRITES = {
     "PATCH": r"/lol-champ-select/v1/session/my-selection",
     "POST": r"/lol-perks/v1/pages",
@@ -250,19 +252,24 @@ class LCU:
                         if (x.get('player') or {}).get('puuid') == puuid), None)
             p = next((x for x in g.get('participants') or [] if x.get('participantId') == pid), None)
             if not p or (g.get('gameDuration') or 0) < 300: continue
-            st = p.get('stats') or {}
+            st = p.get('stats') if isinstance(p.get('stats'), dict) else {}
+            def count(field):
+                value = st.get(field)
+                return value if type(value) is int and value >= 0 else None
+
+            minions, monsters = count('totalMinionsKilled'), count('neutralMinionsKilled')
             allies = [ally['championId'] for ally in g.get('participants') or []
                       if ally.get('participantId') != pid and p.get('teamId') in (100, 200)
                       and ally.get('teamId') == p['teamId'] and ally.get('championId')
                       and g.get('queueId') not in (1700, 1710, 1740, 1750)]
             out.append({'win': st.get('win') if type(st.get('win')) is bool else None,
-                        'allies': allies, 'champ': p.get('championId'), 'k': st.get('kills', 0), 'd': st.get('deaths', 0),
-                        'a': st.get('assists', 0), 'q': g.get('queueId'), 't': g.get('gameCreation', 0),
+                        'allies': allies, 'champ': p.get('championId'), 'k': count('kills'), 'd': count('deaths'),
+                        'a': count('assists'), 'q': g.get('queueId'), 't': g.get('gameCreation', 0),
                         'lane': ((p.get('timeline') or {}).get('lane') or ''), 'role': ((p.get('timeline') or {}).get('role') or ''),
-                        'remake': bool(st.get('gameEndedInEarlySurrender')), 'visionScore': st.get('visionScore'),
+                        'remake': bool(st.get('gameEndedInEarlySurrender')), 'visionScore': count('visionScore'),
                         'gid': g.get('gameId'), 'dur': g.get('gameDuration') or 0,
-                        'cs': st.get('totalMinionsKilled', 0) + st.get('neutralMinionsKilled', 0),
-                        'dmg': st.get('totalDamageDealtToChampions', 0), 'vis': st.get('visionScore', 0), 'gold': st.get('goldEarned', 0),
+                        'cs': minions + monsters if None not in (minions, monsters) else None,
+                        'dmg': count('totalDamageDealtToChampions'), 'vis': count('visionScore'), 'gold': count('goldEarned'),
                         'items': [st.get(f'item{i}', 0) for i in range(7)], 'spells': [p.get('spell1Id'), p.get('spell2Id')],
                         'lvl': st.get('champLevel', 0), 'perk': st.get('perk0')})
         out.sort(key=lambda x: -x['t'])
@@ -474,27 +481,18 @@ class LCU:
         return False
 
     @staticmethod
-    def _legacy_helper_item_set(page, champ_id):
-        """Распознаём старые автосборки по шаблону заголовка и блоков."""
-        title = page.get('title')
-        if (not isinstance(title, str) or not re.fullmatch(r'LoL Helper: .+: (?:популярная|лучший винрейт)', title)
-                or page.get('associatedChampions') != [champ_id] or page.get('type') != 'custom'
-                or page.get('startedFrom') != 'blank' or page.get('preferredItemSlots')):
-            return False
-        blocks = page.get('blocks')
-        if not isinstance(blocks, list) or len(blocks) < 2 or not all(
-                isinstance(block, dict) and isinstance(block.get('type'), str) for block in blocks):
-            return False
-        wards = blocks[-1].get('items')
-        if (blocks[-1]['type'] != 'Тотемы' or not isinstance(wards, list)
-                or not all(isinstance(item, dict) for item in wards)
-                or [(item.get('id'), item.get('count')) for item in wards] != [('2055', 1), ('3340', 1), ('3364', 1)]):
-            return False
-        start = 1 if blocks[0]['type'] == 'Старт' else 0
-        labels = [block['type'] for block in blocks[start:-1]]
-        return bool(labels and re.fullmatch(r'Основа(?: \(\d+ игр, \d+%\))?', labels[0]) and all(
-            label in ('Предмет 4', 'Предмет 5', 'Предмет 6') or label.startswith('Ситуативно: ')
-            for label in labels[1:]))
+    def _unique_item_sets(pages):
+        """LCU иногда повторяет один и тот же UID и содержимое с другим номером позиции."""
+        seen_by_uid = {}
+        for page in pages:
+            uid = page.get('uid')
+            if isinstance(uid, str) and uid:
+                seen = seen_by_uid.setdefault(uid, [])
+                content = {key: value for key, value in page.items() if key != 'sortrank'}
+                if content in seen:
+                    continue
+                seen.append(content)
+            yield page
 
     def set_items(self, summoner_id, champ_id, title, blocks, map_id=11, *, draft_session=None):
         """Наборы предметов в магазине для чемпиона. blocks: [(название, [id предметов])]; несколько наборов — title=[(название, blocks)]."""
@@ -505,7 +503,7 @@ class LCU:
         path = f'/lol-item-sets/v1/item-sets/{summoner_id}/sets'
         self.last_error = ''
         try:
-            collection = self.call(path)
+            collection = deepcopy(self.call(path))
         except Exception as error:
             self.last_error = self.last_error or str(error)
             return False
@@ -516,7 +514,8 @@ class LCU:
 
         incoming = [(title, blocks)] if isinstance(title, str) else list(title)
         champ_id = int(champ_id)
-        # Постоянные слоты заменяем. Старые автосборки текущего чемпиона могут иметь другие UID.
+        # Копию и старую автосборку нельзя различить по названию и блокам.
+        # Обновляем только наши постоянные слоты для этого аккаунта.
         slot_ids = [str(uuid.uuid5(uuid.NAMESPACE_URL, f'LoLHelper/item-sets/{summoner_id}/{i}'))
                     for i in range(max(2, len(incoming)))]
         owned = {page['uid']: page for page in pages if page.get('uid') in slot_ids}
@@ -548,33 +547,31 @@ class LCU:
         # Существующие слоты сохраняют позицию и поля клиента. Новые добавляем
         # в конец без указания приоритета. Сортировкой занимается только LoL.
         replacements = {page['uid']: page for page in imported}
-        personal_pages = []
+        unique = list(self._unique_item_sets(pages))
+        personal_pages = [page for page in unique if page.get('uid') not in slot_ids]
         updated = []
-        seen_by_uid = {}
-        for page in pages:
+        for page in unique:
             uid = page.get('uid')
             if uid in slot_ids:
                 if uid in replacements:
                     updated.append(replacements.pop(uid))
                 continue
-            if self._legacy_helper_item_set(page, champ_id):
-                continue
-            # Повтор одной записи узнаём по UID и содержимому. Номер позиции может отличаться.
-            if isinstance(uid, str) and uid:
-                seen = seen_by_uid.setdefault(uid, [])
-                content = {key: value for key, value in page.items() if key != 'sortrank'}
-                if content in seen:
-                    continue
-                seen.append(content)
-            personal_pages.append(page)
             updated.append(page)
         updated.extend(replacements.values())
+        if [page for page in updated if page.get('uid') not in slot_ids] != personal_pages:
+            self.last_error = 'не удалось сохранить состав личных наборов'
+            return False
         try:
             if draft_session is not None and not draft_session():
                 self.last_error = 'драфт изменился во время импорта'
                 return False
             if pages == updated:
                 return True
+            # PUT заменяет всю коллекцию. Проверяем и ревизию, и сами страницы
+            # после запросов подтверждения драфта, непосредственно перед записью.
+            if self.call(path) != collection:
+                self.last_error = ITEM_SETS_CHANGED
+                return False
             self.call(path, 'PUT', dict(collection, itemSets=updated))
             saved = self.call(path)
         except Exception as error:

@@ -175,6 +175,42 @@ class CardTests(unittest.TestCase):
         self.assertEqual(self.ally["insights"]["role"], "UTILITY")
         self.assertEqual(self.ally["insights"]["suggestions"][0]["games"], 800)
 
+    def test_bad_rows_do_not_reach_cards_or_hide_good_pairs(self):
+        partners = [None, [711, 50], *TEAM["team"]["bottom"]]
+        counters = [None, *COUNTER["counters"]]
+        for value in (None, True, "52.5", -125, 101, float("nan"), float("inf")):
+            partners.append([711, value, 1, 1.25, 5, 800])
+            # Некорректный винрейт с большой выборкой не должен сдвигать порог.
+            counters.append(dict(cid=429, n=1_000_000, vsWr=value, d2=-3))
+        for value in (None, True, "3", 110, float("inf")):
+            partners.append([711, 53, 1, value, 5, 800])
+            counters.append(dict(cid=429, n=800, vsWr=50, d2=value))
+        for value in (0, -1, True, "800", 800.5, 10**350):
+            partners.append([711, 53, 1, 1.25, 5, value])
+            counters.append(dict(cid=429, n=value, vsWr=50, d2=-3))
+
+        def download(url):
+            return dict(COUNTER, counters=counters) if "ep=counter" in url else dict(TEAM, team={"bottom": partners})
+
+        self.start(lambda *a: None, download)
+        self.refresh_until(lambda: not self.stats.jobs)
+        for card, expected in ((self.ally, ("Kalista", 52.5)), (self.enemy, ("Vex", 52))):
+            self.assertEqual(card["insights"]["status"], "ready")
+            self.assertEqual([(c["championKey"], c["winRate"]) for c in card["insights"]["suggestions"]],
+                             [expected])
+
+    def test_hidden_lane_requires_consistent_metadata_when_present(self):
+        self.roster["allies"] = []
+        for header, status in (({}, "ready"), ({"lane": "middle"}, "ready"),
+                               ({"lane": "top"}, "unavailable"), ({"defaultLane": "top"}, "unavailable"),
+                               ({"vsLane": "top"}, "unavailable"), ({"region": "kr"}, "unavailable"),
+                               ({"tier": "1trick"}, "unavailable")):
+            with self.subTest(header=header):
+                self.start(lambda *a: None, lambda url: dict(COUNTER, header=header))
+                self.refresh_until(lambda: not self.stats.jobs)
+                self.assertEqual(self.enemy["insights"]["status"], status)
+                self.assertEqual(bool(self.enemy["insights"]["suggestions"]), status == "ready")
+
     def test_failed_details_retry_without_reloading_options_and_bans_are_reapplied(self):
         self.roster["enemies"] = []
         downloads = []

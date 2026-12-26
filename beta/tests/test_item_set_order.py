@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 from core import lola_item_sets
-from lcu import LCU
+from lcu import ITEM_SETS_CHANGED, LCU
 
 
 class ShopImportTests(unittest.TestCase):
@@ -38,7 +38,7 @@ class ShopImportTests(unittest.TestCase):
         for page in (first, second):
             self.assertNotIn('sortrank', page)
             self.assertNotIn('priority', page)
-        self.assertEqual(self.calls, ['GET', 'PUT', 'GET'])
+        self.assertEqual(self.calls, ['GET', 'GET', 'PUT', 'GET'])
         self.assertEqual(self.collection['timestamp'], 42)
         self.calls.clear()
         self.assertTrue(self.client.set_items(7, 103, self.builds, None))
@@ -58,7 +58,7 @@ class ShopImportTests(unittest.TestCase):
         self.assertTrue(self.client.set_items(7, 103, self.builds[::-1], None))
         self.assertEqual(self.collection['itemSets'][-1], mine)
 
-    def test_legacy_jhin_copies_disappear_after_import_without_removing_personal_sets(self):
+    def test_unowned_legacy_uids_are_preserved_even_for_identical_old_templates(self):
         popular = dict(start=[1055], core=[6676, 3031], i4=[], i5=[], i6=[])
         win = dict(popular, core=[3094, 3031], n_core=81, wr_core=58.1)
         builds = lola_item_sets({'pick': popular, 'win': win}, 'Джин')[::-1]
@@ -77,8 +77,8 @@ class ShopImportTests(unittest.TestCase):
         other_champion = legacy('other-champion', ('Ари: популярная', builds[1][1]), champ=103)
         other_app = legacy('other-app', builds[1], title='Mobalytics: Джин')
         personal = [self.personal, customized, renamed, manual, other_champion, other_app]
-        self.collection['itemSets'] = [*personal, legacy('old-win', builds[0]),
-                                       legacy('old-popular', builds[1]), legacy('older-win', builds[0])]
+        personal.extend([legacy('old-win', builds[0]), legacy('old-popular', builds[1]), legacy('older-win', builds[0])])
+        self.collection['itemSets'] = copy.deepcopy(personal)
         self.assertTrue(self.client.set_items(7, 202, builds, None, 12))
         *saved_personal, first, second = self.collection['itemSets']
         self.assertEqual([first['title'], second['title']], ['LoL Helper: Джин: лучший винрейт',
@@ -88,6 +88,53 @@ class ShopImportTests(unittest.TestCase):
         self.calls.clear()
         self.assertTrue(self.client.set_items(7, 202, builds, None, 12))
         self.assertEqual(self.calls, ['GET'])
+
+    def test_copy_with_custom_core_and_generated_title_survives_replacement_and_repeat(self):
+        pick = dict(start=[1055], core=[6676, 3031], i4=[], i5=[], i6=[])
+        builds = lola_item_sets({'pick': pick, 'win': None}, 'Джин')
+        before = copy.deepcopy(self.collection['itemSets'])
+        self.assertTrue(self.client.set_items(7, 202, builds, None))
+        helper = self.collection['itemSets'][-1]
+        custom = copy.deepcopy(helper)
+        custom['uid'] = 'manual-copy'
+        custom['blocks'][1]['items'][0]['id'] = '3094'
+        self.collection['itemSets'].append(custom)
+        self.assertTrue(self.client.set_items(7, 202, builds, None))
+        # При изменении состава сборки проверяем также тело реального PUT.
+        pick['core'] = [6676, 3094]
+        changed = lola_item_sets({'pick': pick, 'win': None}, 'Джин')
+        self.assertTrue(self.client.set_items(7, 202, changed, None))
+        self.assertEqual(self.calls.count('PUT'), 2)
+        saved = self.collection['itemSets']
+        self.assertEqual([p for p in saved if p.get('uid') != helper['uid']], before + [custom])
+        self.assertEqual([p['uid'] for p in saved].count(helper['uid']), 1)
+
+    def test_late_changes_cancel_import_even_if_revision_unchanged(self):
+        for change in ('add', 'rename', 'remove', 'revision'):
+            with self.subTest(change=change):
+                self.calls.clear()
+                def adjust():
+                    pages = self.collection['itemSets']
+                    if change == 'add':
+                        pages.append(dict(uid='personal2', title='Ещё один набор'))
+                    elif change == 'rename':
+                        pages[0]['title'] = 'Мой новый заголовок'
+                    elif change == 'remove':
+                        pages.pop()
+                    else:
+                        self.collection['timestamp'] += 1
+                    return True
+                self.assertFalse(self.client.set_items(7, 103, self.builds, None, draft_session=adjust))
+                self.assertEqual(self.calls, ['GET', 'GET'])
+                self.assertEqual(self.client.last_error, ITEM_SETS_CHANGED)
+
+    def test_unreadable_current_copy_never_authorizes_write(self):
+        for response in (None, {}, OSError('offline')):
+            with self.subTest(response=response):
+                self.client.call = Mock(side_effect=[self.collection, response])
+                self.assertFalse(self.client.set_items(7, 103, self.builds, None))
+                self.assertEqual(len(self.client.call.call_args_list), 2)
+                self.assertTrue(all(len(call.args) == 1 for call in self.client.call.call_args_list))
 
     def test_repeated_client_entries_merge_only_on_same_uid_and_content(self):
         same_content = dict(self.personal, uid='independent')
@@ -121,18 +168,18 @@ class ShopImportTests(unittest.TestCase):
         self.assertTrue(self.client.set_items(7, 103, self.builds, None))
         self.assertEqual(self.calls, ['GET'])
         self.assertTrue(self.client.set_items(7, 103, self.builds[::-1], None))
-        self.assertEqual(self.calls, ['GET', 'GET', 'PUT', 'GET'])
+        self.assertEqual(self.calls, ['GET', 'GET', 'GET', 'PUT', 'GET'])
         for sent, old in zip(written[-1], before, strict=True):
             for key in ('uid', 'priority', 'sortrank'):
                 self.assertEqual(sent[key], old[key])
         self.assertEqual(written[-1][1]['title'], 'LoL Helper: Ари: винрейт')
 
-    def test_no_config_or_extra_requests_even_if_client_exports_no_files(self):
+    def test_no_config_and_only_one_read_on_repeat_import(self):
         from unittest.mock import patch
         with patch('builtins.open', side_effect=AssertionError), patch('io.open', side_effect=AssertionError):
             for _ in range(2):
                 self.assertTrue(self.client.set_items(7, 103, self.builds, None))
-        self.assertEqual(self.calls, ['GET', 'PUT', 'GET', 'GET'])
+        self.assertEqual(self.calls, ['GET', 'GET', 'PUT', 'GET', 'GET'])
 
     def test_client_block_metadata_stays_on_unchanged_collection(self):
         self.assertTrue(self.client.set_items(7, 103, self.builds, None))
@@ -155,7 +202,7 @@ class ShopImportTests(unittest.TestCase):
                 self.assertEqual(self.client.call.call_count, 1)
 
     def test_client_acknowledges_write_but_returns_old_collection(self):
-        self.client.call = Mock(side_effect=[self.collection, None, self.collection])
+        self.client.call = Mock(side_effect=[self.collection, self.collection, None, self.collection])
         self.assertFalse(self.client.set_items(7, 103, self.builds, None))
         self.assertIn('сохранение', self.client.last_error)
 
@@ -170,10 +217,11 @@ class ShopImportTests(unittest.TestCase):
             with self.subTest(index=index, change=change):
                 damaged = copy.deepcopy(saved)
                 damaged[index].update(change)
-                self.client.call = Mock(side_effect=[{'itemSets': saved[:-2]}, None, {'itemSets': damaged}])
+                before = {'itemSets': saved[:-2]}
+                self.client.call = Mock(side_effect=[before, before, None, {'itemSets': damaged}])
                 self.assertFalse(self.client.set_items(7, 103, self.builds, None))
                 self.assertTrue(self.client.last_error)
-                self.assertEqual(self.client.call.call_count, 3)
+                self.assertEqual(self.client.call.call_count, 4)
 
     def test_lost_draft_and_empty_inputs_never_write(self):
         self.assertFalse(self.client.set_items(7, 103, self.builds, None, draft_session=lambda: None))

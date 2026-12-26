@@ -71,12 +71,19 @@ class UpdatePage(QWidget):
         self.poll_timer = QTimer(self)
         self.poll_timer.setInterval(150)
         self.poll_timer.timeout.connect(self.finish)
+        self.restart_timer = QTimer(self)
+        self.restart_timer.setInterval(1000)
+        self.restart_timer.timeout.connect(self.refresh_action)
         self.check_timer = QTimer(self)
         self.check_timer.setInterval(service.CHECK_SECONDS * 1000)
         self.check_timer.timeout.connect(self.check)
         self.start_timer = QTimer(self)
         self.start_timer.setSingleShot(True)
         self.start_timer.timeout.connect(self.check)
+        self.cleanup_timer = QTimer(self)
+        self.cleanup_timer.setSingleShot(True)
+        self.cleanup_timer.timeout.connect(self.start_cleanup)
+        self.cleanup_job = None
         self.progress.connect(self.show_progress)
         try:
             cached = json.loads(settings.value("updates/releases", "[]", type=str))
@@ -91,6 +98,21 @@ class UpdatePage(QWidget):
         if running:
             self.check_timer.start()
             self.start_timer.start(1000)
+            if getattr(sys, "frozen", False):
+                self.cleanup_timer.start(45000)
+
+    def start_cleanup(self):
+        if not self.closed:
+            self.cleanup_job = self.executor.submit(service.cleanup_updates)
+
+    def cleanup_state(self):
+        if self.cleanup_job is None:
+            return {"status": "scheduled" if self.cleanup_timer.isActive() else "idle"}
+        if not self.cleanup_job.done():
+            return {"status": "running"}
+        if self.cleanup_job.cancelled() or self.cleanup_job.exception() is not None:
+            return {"status": "failed"}
+        return self.cleanup_job.result()
 
     def render_notes(self):
         self.empty.setVisible(not self.releases)
@@ -132,7 +154,8 @@ class UpdatePage(QWidget):
             return
         if self.downloaded is not None:
             if not self.can_restart():
-                self.status.setText("Обновление скачано. Завершите драфт или матч, затем нажмите «Перезапустить и обновить».")
+                self.status.setText("Обновление скачано. Завершите драфт или матч и дождитесь проверки состояния игры.")
+                self.refresh_action()
                 return
             self.status.setText("Подготавливаем установку… Приложение перезапустится после замены файла.")
             self.action.setText("Подготавливаем…")
@@ -152,7 +175,13 @@ class UpdatePage(QWidget):
             self.status.setText(f"Скачиваем обновление: {got * 100 // total}% · {got // (1024 * 1024)} из {total // (1024 * 1024)} МБ")
 
     def refresh_action(self):
-        self.action.setEnabled(self.job is None)
+        if self.job is not None:
+            return
+        blocked = self.downloaded is not None and not self.can_restart()
+        self.action.setEnabled(not blocked)
+        self.action.setToolTip("Перезапуск отложен до завершения драфта, матча и проверки клиента." if blocked else "")
+        if self.downloaded is not None and not self.restart_timer.isActive():
+            self.restart_timer.start()
         self.action.setText("Перезапустить и обновить" if self.downloaded else "Обновить" if self.available else "Проверить обновления")
         self.action.setAccessibleName(self.action.text())
 
@@ -196,7 +225,7 @@ class UpdatePage(QWidget):
 
     def close(self):
         self.closed = True
-        for timer in (self.start_timer, self.check_timer, self.poll_timer):
+        for timer in (self.start_timer, self.check_timer, self.poll_timer, self.cleanup_timer, self.restart_timer):
             timer.stop()
         self.executor.shutdown(wait=False, cancel_futures=True)
 

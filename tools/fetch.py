@@ -26,6 +26,77 @@ def has_result(info):
             and teams[0]['win'] != teams[1]['win'])
 
 
+def valid_timeline(info, participants=None):
+    """Загрузчик и анализатор одинаково проверяют новые ответы и старый кеш."""
+    frames = info.get('frames') if isinstance(info, dict) else None
+    if not isinstance(frames, list) or len(frames) < 2:
+        return False
+    ids = None
+    if participants is not None:
+        if not all(isinstance(p, dict) and type(p.get('participantId')) is int for p in participants):
+            return False
+        ids = {str(p['participantId']) for p in participants}
+        if len(ids) != len(participants):
+            return False
+
+    def position_ok(row):
+        if 'position' not in row:
+            return True
+        pos = row['position']
+        return isinstance(pos, dict) and all(type(pos.get(k)) is int for k in ('x', 'y'))
+
+    stats = ('totalGold', 'xp', 'minionsKilled', 'jungleMinionsKilled', 'level')
+    for frame in frames:
+        if not isinstance(frame, dict):
+            return False
+        rows, events = frame.get('participantFrames'), frame.get('events')
+        if not isinstance(rows, dict) or not rows or not isinstance(events, list):
+            return False
+        if ids is None:
+            ids = set(rows)
+        if rows.keys() != ids:
+            return False
+        for pid, row in rows.items():
+            if (not isinstance(pid, str) or not pid.isdecimal() or not isinstance(row, dict)
+                    or not position_ok(row) or any(type(row.get(k)) is not int for k in stats)):
+                return False
+        for event in events:
+            if not isinstance(event, dict) or not isinstance(event.get('type'), str):
+                return False
+            kind = event['type']
+            if kind in ('CHAMPION_KILL', 'ITEM_PURCHASED', 'ELITE_MONSTER_KILL', 'BUILDING_KILL'):
+                if type(event.get('timestamp')) is not int:
+                    return False
+            if kind == 'CHAMPION_KILL':
+                assists = event.get('assistingParticipantIds') or []
+                if (type(event.get('victimId')) is not int or str(event['victimId']) not in ids
+                        or type(event.get('killerId', 0)) is not int or not position_ok(event)
+                        or not isinstance(assists, list) or any(type(a) is not int for a in assists)):
+                    return False
+            if kind == 'ITEM_PURCHASED' and type(event.get('itemId')) is not int:
+                return False
+            if kind == 'SKILL_LEVEL_UP' and event.get('levelUpType') == 'NORMAL' and type(event.get('skillSlot')) is not int:
+                return False
+    return True
+
+
+def has_saved_timeline(game):
+    """У старых игр подробные траектории удалены намеренно, графики команды остаются."""
+    gold, xp = game.get('gd'), game.get('xd')
+    if not isinstance(gold, list) or len(gold) < 2 or not isinstance(xp, list) or len(xp) != len(gold):
+        return False
+    if not all(type(v) is int for series in (gold, xp) for v in series):
+        return False
+    if not game.get('full'):
+        return True
+    parts, positions = game.get('parts'), game.get('ppos')
+    return (isinstance(parts, list) and isinstance(positions, list) and len(parts) == len(positions)
+            and isinstance(game.get('kall'), list)
+            and all(isinstance(row, list) and len(row) == len(gold) for row in positions)
+            and all(isinstance(p.get(k), list) and len(p[k]) == len(gold)
+                    for p in parts for k in ('sg', 'sx', 'sc')))
+
+
 def save(path, value):
     temp = tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False)
     try:
@@ -72,17 +143,18 @@ def listed_ids(accounts, key, start_time, incremental, known):
     return ids
 
 
-def match_payload(mid, key, timeline=False):
+def match_payload(mid, key, timeline=False, participants=None):
     match_id(mid)
     path = DATA / (mid + ('_tl.json' if timeline else '.json'))
     def valid(value):
-        if not isinstance(value, dict) or (value.get('metadata') or {}).get('matchId') != mid:
+        if (not isinstance(value, dict) or not isinstance(value.get('metadata'), dict)
+                or value['metadata'].get('matchId') != mid):
             return False
         info = value.get('info')
         if not isinstance(info, dict):
             return False
         if timeline:
-            return isinstance(info.get('frames'), list) and bool(info['frames'])
+            return valid_timeline(info, participants)
         if type(info.get('queueId')) is not int or type(info.get('gameDuration')) is not int:
             return False
         # Не сохраняем промежуточный ответ в кеше. Следующий запуск повторит запрос.
@@ -90,12 +162,15 @@ def match_payload(mid, key, timeline=False):
 
     if path.exists():
         try:
-            cached = json.loads(path.read_text())
+            cached = json.loads(path.read_text(encoding='utf-8'))
             if valid(cached):
                 return cached
         except ValueError:
             pass
-    payload = get(MATCH_API + mid + ('/timeline' if timeline else ''), key)
+    try:
+        payload = get(MATCH_API + mid + ('/timeline' if timeline else ''), key)
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return None
     if not valid(payload):
         return None
     save(path, payload)
@@ -103,11 +178,14 @@ def match_payload(mid, key, timeline=False):
 
 
 def run(acknowledge=False):
-    archived = {g['id'] for g in json.loads(ARCHIVE.read_text())} if ARCHIVE.exists() else set()
+    games = json.loads(ARCHIVE.read_text(encoding='utf-8')) if ARCHIVE.exists() else []
+    archived = {g['id'] for g in games if has_saved_timeline(g)}
     seen = set(json.loads(SEEN.read_text())) if SEEN.exists() else set()
     # Older versions also marked missing timelines as seen. Recheck legacy IDs
     # absent from the archive once, including any intentionally excluded queues.
     pending = set(json.loads(PENDING.read_text())) if PENDING.exists() else seen - archived
+    # Оставляем старую запись в архиве до получения полноценной замены.
+    pending.update(g['id'] for g in games if g['id'] not in archived)
     seen.update(archived)
     pending.difference_update(archived)
     seen.difference_update(pending)
@@ -135,7 +213,7 @@ def run(acknowledge=False):
         if info['queueId'] not in QUEUES or info['gameDuration'] < 600:
             pending.remove(mid)
             seen.add(mid)
-        elif match_payload(mid, key, timeline=True) is not None:
+        elif match_payload(mid, key, timeline=True, participants=info['participants']) is not None:
             ready += 1
 
     save(SEEN, sorted(seen))
