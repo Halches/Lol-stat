@@ -135,7 +135,7 @@ def read_build_response(catalog, champion, role, cid, *, tier="emerald_plus"):
         return None
     header = raw["header"]
     lane = core.LOLA_LANE[role] if role is not None else header.get("defaultLane")
-    if (raw["response"].get("valid") is not True
+    if (raw["response"].get("valid") is not True or not core.lola_euw_sample(raw, tier)
             or str(header.get("cid")) != str(cid) or header.get("patch") != version
             or lane not in core.LOLA_LANE.values() or header.get("lane") != lane or header.get("queue") != 420):
         return None
@@ -286,7 +286,7 @@ class ProcessEntry(ctypes.Structure):
 def game_process_running():
     if os.name != "nt":
         return False
-    kernel = ctypes.windll.kernel32
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     snapshot = kernel.CreateToolhelp32Snapshot
     snapshot.argtypes = (wintypes.DWORD, wintypes.DWORD)
     snapshot.restype = wintypes.HANDLE
@@ -296,15 +296,18 @@ def game_process_running():
     kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
     handle = snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
     if handle == ctypes.c_void_p(-1).value:
-        return False
+        return None
     try:
         entry = ProcessEntry(size=ctypes.sizeof(ProcessEntry))
         found = kernel.Process32FirstW(handle, ctypes.byref(entry))
+        if not found:
+            return None
         while found:
             if entry.name.casefold() == GAME_EXECUTABLE:
                 return True
             found = kernel.Process32NextW(handle, ctypes.byref(entry))
-        return False
+        # 18 = ERROR_NO_MORE_FILES. Ошибка перечисления не подтверждает выход.
+        return False if ctypes.get_last_error() == 18 else None
     finally:
         kernel.CloseHandle(handle)
 
@@ -349,6 +352,7 @@ class Companion:
         self.game = None
         self.flow_connection = None
         self.flow_missing_since = None
+        self.restart_guard_until = 0
         self.flow_generation = 0
         self.finished = None
         self.euw = False
@@ -836,6 +840,16 @@ class Companion:
         if self.catalog_job is None and now >= self.catalog_after:
             self.catalog_job = self.executor.submit(self.update_catalog, self.catalog)
 
+    def restart_allowed(self):
+        # Также учитываем обычные матчи, для которых self.game не заполняется.
+        if (self.client_phase not in HOME_PHASES or self.game is not None
+                or time.monotonic() < self.restart_guard_until):
+            return False
+        try:
+            return game_process_running() is False
+        except OSError:
+            return False
+
     def read_status(self, now, role_change=None):
         self.overlay_context = {}
         self.voice_current_read = False
@@ -860,13 +874,17 @@ class Companion:
         if self.lcu.port and self.lcu.token:
             self.flow_connection = connection
         phase = session.get("phase") or ("idle" if self.lcu.port else "offline")
+        if phase in PLAYING or phase == "ChampSelect":
+            self.restart_guard_until = now + FLOW_DISCONNECT_GRACE
+        elif phase in {"None", "Lobby", "Matchmaking", "ReadyCheck"}:
+            self.restart_guard_until = 0
         if session.get("phase"):
             self.flow_missing_since = None
         if not session.get("phase"):
             if self.game is not None:
                 if self.flow_missing_since is None:
                     self.flow_missing_since = now
-                if now - self.flow_missing_since < FLOW_DISCONNECT_GRACE or game_process_running():
+                if now - self.flow_missing_since < FLOW_DISCONNECT_GRACE or game_process_running() is not False:
                     return self.status
                 phase = "offline"
                 self.finished = self.flow_connection = self.flow_missing_since = None
@@ -1020,7 +1038,8 @@ class Companion:
         return public_builds(self.available_builds(), self.catalog, champion=key[0], role=key[1],
                              game_patch=self.game_patch, revisions=True)
 
-    def export(self, supplied, choice=None, spells_only=False, *, revision=None, selected_parts=None, restore=None):
+    def export(self, supplied, choice=None, spells_only=False, *, revision=None, selected_parts=None,
+               restore=None, manual_parts=None):
         if selected_parts is not None and (
                 not selected_parts or any(p not in ("runes", "spells", "items") for p in selected_parts)):
             return {"results": ["Нет выбранных частей сборки."]}
@@ -1032,7 +1051,13 @@ class Companion:
             return {"results": ["Выбранная сборка недоступна."]}
         if revision is not None and revision != build_revision(build):
             return {"results": ["Сборка обновилась. Проверьте новый вариант и нажмите импорт ещё раз."]}
-        parts = selected_parts or manual_import_parts(build, spells_only)
+        available = manual_import_parts(build, spells_only)
+        if manual_parts is not None and (selected_parts is not None or not manual_parts
+                                         or any(part not in available for part in manual_parts)):
+            return {"results": ["Выбранные части сборки недоступны."]}
+        parts = selected_parts or manual_parts or available
+        if not parts:
+            return {"results": ["Нет выбранных частей сборки."]}
         current = self.query_session()
         if not current:
             return {"results": ["Клиент LoL временно недоступен."]}
@@ -1071,7 +1096,7 @@ class Companion:
             if (self.lcu.port, self.lcu.token) != connection:
                 return None, False
             target = self.draft_target(draft, game_id=game_id)
-            if not target or target[0] != key or draft.get("mapId") not in (None, 11):
+            if not target or target[0] != key or not draft_maps_match(flow, draft):
                 return None, False
             return draft, target[1]
 
@@ -1089,7 +1114,7 @@ class Companion:
             return {"results": ["Не удалось подтвердить исходный драфт. Проверьте клиент LoL."]}
         if not locked:
             return {"results": ["Сначала зафиксируйте этого чемпиона."]}
-        if selected_parts and not restore and (not revision or draft.get("mapId") not in (None, 11)):
+        if selected_parts and not restore and not revision:
             return {"results": ["Автоимпорт отменён. Не удалось подтвердить сборку или карту."]}
         version_client = copy(self.lcu)
         game_patch = read_game_patch(version_client)
@@ -1158,8 +1183,22 @@ class Companion:
             items = self.lcu.set_items(None, key[2], build["sets"], None, 11, draft_session=confirmed_draft)
         except SOURCE_ERRORS:
             items = False
-        results.append("Набор предметов добавлен" if items else "Набор предметов не добавлен")
+        if not items and getattr(self.lcu, "last_error", "") == lcu.ITEM_SETS_CHANGED:
+            results.append(lcu.ITEM_SETS_CHANGED)
+        else:
+            results.append("Набор предметов добавлен" if items else "Набор предметов не добавлен")
         return {"results": results, "compatibility": compatibility, "itemsSaved": bool(items)}
+
+
+def draft_maps_match(flow, draft):
+    """Рейтинговые очереди играются на карте 11. Отдельные поля LCU могут отсутствовать."""
+    game = flow.get("gameData") or {}
+    queue = game.get("queue") or {}
+    arena = flow.get("map")
+    if arena is not None and not isinstance(arena, dict):
+        return False
+    ids = (queue.get("mapId"), (arena or {}).get("id"), game.get("mapId"), draft.get("mapId"))
+    return all(value is None or (type(value) is int and value == 11) for value in ids)
 
 
 def build_revision(build):

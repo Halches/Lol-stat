@@ -173,14 +173,16 @@ class AutomationServer(QObject):
                 "appVersion": APP_VERSION, "instanceEndpoint": self.instance_name,
                 "legacyEndpoint": self.name if self.server.isListening() else None}
 
-    def catalog(self, request=None):
-        return self.registry.catalog(request)
+    def catalog(self, request=None, *, roots=None):
+        return self.registry.catalog(request, roots=roots)
 
     def state(self, request=None):
         origin = self.window.mapToGlobal(QPoint())
         visible = self.window.isVisible() and not self.window.isMinimized()
-        controls = self.catalog(request)
-        texts = self.registry.texts((request or {}).get("scope"))
+        # Один обход дерева на снимок. После любой команды собираем окна заново.
+        roots = self.registry.roots()
+        controls = self.catalog(request, roots=roots)
+        texts = self.registry.texts((request or {}).get("scope"), roots=roots)
         return {
             "version": VERSION,
             **self.identity(),
@@ -194,6 +196,7 @@ class AutomationServer(QObject):
             "previewMessage": self.window.preview_message.text(),
             "previewInProgress": self.window.preview_job is not None,
             "updates": {"version": self.window.updates_page.version,
+                        "restartAllowed": self.window.updates_page.can_restart(),
                         "available": getattr(self.window.updates_page.available, "version", None),
                         "busy": self.window.updates_page.job is not None,
                         "status": self.window.updates_page.status.text()},
@@ -206,7 +209,7 @@ class AutomationServer(QObject):
             "recommendations": self.read_model({'model': 'recommendations'}),
             "overlayVisible": self.window.overlays.visible(),
             "controls": controls,
-            "windows": self.registry.windows(),
+            "windows": self.registry.windows(roots=roots),
             "screenText": texts[:200],
             "screenTextTruncated": len(texts) > 200,
             "roleChangeInProgress": bool(getattr(self.window, "role_change_pending", False)),
@@ -222,20 +225,29 @@ class AutomationServer(QObject):
             if self.access and (reason := self.access.denial(method, request.get("operation", "read"))):
                 return failure("permission_denied", reason)
             if method in ("describe", "find"):
+                roots = self.registry.roots()
                 return {"ok": True, "result": dict(schema(), endpoint=endpoint or self.name,
-                                                   controls=self.catalog(request), windows=self.registry.windows(),
+                                                   controls=self.catalog(request, roots=roots),
+                                                   windows=self.registry.windows(roots=roots),
                                                    security=self.read_model({"model": "security"}), **self.identity())}
             if method == "state":
                 return {"ok": True, "result": self.state(request)}
             if method == "read":
                 if request.get("model") == "diagnostics" and "control" not in request:
                     return {"ok": True, "result": dict(processId=os.getpid(), data=self.read_model(request))}
-                result = (self.registry.operate(request) if "control" in request else self.read_model(request)
-                          if "model" in request else {"text": self.registry.texts(request.get("scope")),
-                                                      "windows": self.registry.windows()})
+                if "control" in request:
+                    result = self.registry.operate(request)
+                elif "model" in request:
+                    result = self.read_model(request)
+                else:
+                    roots = self.registry.roots()
+                    result = {"text": self.registry.texts(request.get("scope"), roots=roots),
+                              "windows": self.registry.windows(roots=roots)}
                 return {"ok": True, "result": dict(self.identity(), data=result)}
             if method == "window":
                 return {"ok": True, "result": dict(self.identity(), **self.window_action(request))}
+            if method in ("match_panel", "overlay_position"):
+                self.registry.check_modal()
             if method == "match_panel":
                 action = request.get("action")
                 if action not in ("history", "guide", "pin", "hide", "restart"):
@@ -324,7 +336,8 @@ class AutomationServer(QObject):
             matches = profile.get("matches", [])
             from home import filter_matches, summarize_matches
             filters = dict(self.window.match_history.filter_state())
-            filtered = filter_matches(matches, filters["champion"], filters["result"], filters["queue"])
+            filtered = filter_matches(matches, filters["champion"], filters["result"], filters["queue"],
+                                      exact_champion=filters["exactChampion"])
             filters.update(loaded=len(matches), matched=len(filtered), shown=min(filters["shown"], len(filtered)),
                            hasMore=profile.get("historyHasMore", False), incomplete=profile.get("historyHasMore", False),
                            available=profile.get("historyAvailable", False))
@@ -359,6 +372,9 @@ class AutomationServer(QObject):
         if name == "updates":
             page = self.window.updates_page
             return {"installed": page.version, "status": page.status.text(),
+                    "restartAllowed": page.can_restart(), "downloaded": page.downloaded is not None,
+                    "cleanup": page.cleanup_state(),
+                    "busy": page.job is not None,
                     "releases": [{"version": r.version, "title": r.title, "published": r.published,
                                   "notes": r.notes, "url": r.url} for r in getattr(page, "releases", [])]}
         if name == "overlays":
@@ -385,7 +401,8 @@ class AutomationServer(QObject):
         widget = roots[key]
         operation = request.get("operation", "read")
         if operation == "read":
-            return {"window": next(w for w in self.registry.windows() if w["id"] == key)}
+            return {"window": next(w for w in self.registry.windows(roots=roots) if w["id"] == key)}
+        self.registry.check_modal(widget)
         if key != "main" and not isinstance(widget, QDialog):
             raise UIError("invalid_action", "Control this overlay using its settings, not window actions.")
         if operation in ("restore", "activate"):
@@ -402,7 +419,7 @@ class AutomationServer(QObject):
                 raise UIError("invalid_value", "Requested window size is outside its limits.")
             widget.resize(width, height)
         elif operation == "close":
-            QTimer.singleShot(100, widget.close)
+            QTimer.singleShot(100, widget, lambda: None if self.registry.modal_blocked(widget) else widget.close())
         else:
             raise UIError("invalid_action", "Use read, restore, activate, minimize, resize or close.")
         return {"accepted": True, "window": key, "operation": operation}

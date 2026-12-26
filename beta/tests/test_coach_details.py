@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import test_coach_import as base
-from desktop.coach_data import review, insights, matchup, comparison_points
+from desktop.coach_data import review, insights, matchup
 from desktop.draft_analysis import DraftProfiles, describe_profile, visible_ally
 from desktop.worker import draft_roster
 from desktop.overlay_data import purchase_card

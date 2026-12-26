@@ -346,6 +346,7 @@ class Game:
         self.players = []
         for p in raw.get('allPlayers') or []:
             its = [x.get('itemID') for x in p.get('items') or []]
+            inventory_known = isinstance(p.get('items'), list) and all(type(i) is int and i > 0 for i in its)
             sp = p.get('summonerSpells') or {}
             spells = ' '.join((sp.get(k) or {}).get('rawDisplayName', '') for k in ('summonerSpellOne', 'summonerSpellTwo'))
             sc = p.get('scores') or {}
@@ -353,7 +354,7 @@ class Game:
             riot = p.get('riotId') or (f"{p.get('riotIdGameName', '')}#{p.get('riotIdTagLine', '')}" if p.get('riotIdGameName') else p.get('summonerName', ''))
             self.players.append({
                 'riot': riot, 'c': champ_key(p, data), 'team': p.get('team'), 'pos': p.get('position') or '', 'lvl': p.get('level', 1),
-                'items': its, 'igold': data.items_value(its),
+                'items': its, 'igold': data.items_value(its), 'inventory_known': inventory_known,
                 'k': sc.get('kills', 0), 'd': sc.get('deaths', 0), 'a': sc.get('assists', 0), 'cs': cs if type(cs) is int and cs >= 0 else None, 'ward': sc.get('wardScore', 0), 'ward_known': isinstance(sc.get('wardScore'),(int,float)),
                 'deaths_known': type(sc.get('deaths')) is int and sc['deaths'] >= 0,
                 'dead': p.get('isDead', False), 'respawn': p.get('respawnTimer', 0), 'smite': 'Smite' in spells, 'tp': 'Teleport' in spells,
@@ -483,7 +484,8 @@ class Engine:
         if previous:
             for current, old, topic, phrase in ((g.opp, previous.opp, 'enemy_item', 'enemy_item'),
                                                 (me, previous.me, 'powerspike', 'item')):
-                if not current or not old or not current['riot'] or current['riot'] != old['riot']:
+                if (not current or not old or not current['riot'] or current['riot'] != old['riot']
+                        or not current['inventory_known'] or not old['inventory_known']):
                     continue
                 for item in set(current['items']) - set(old['items']):
                     if self.data.items.get(str(item), {}).get('done'):
@@ -612,6 +614,13 @@ ADVICE = {
 }
 
 
+def history_kda(rows):
+    measured = [row for row in rows if all(type(row.get(key)) is int and row[key] >= 0 for key in ('k', 'd', 'a'))]
+    if measured:
+        return round(sum(row['k'] + row['a'] for row in measured) / max(1, sum(row['d'] for row in measured)), 1)
+    return None
+
+
 def summarize_history(hist, champ_id, pos=None):
     """Характеристика игрока по последним играм: серия, винрейт, игры на чемпионе, KDA и паттерны —
     тильт, в чём силён, в чём слаб (фарм, смерти, урон, обзор)."""
@@ -622,8 +631,7 @@ def summarize_history(hist, champ_id, pos=None):
         if st == 0 or (st > 0) == h['win']: st += 1 if h['win'] else -1
         else: break
     on = [h for h in hist if str(h['champ']) == str(champ_id)] if champ_id else []
-    kd = lambda xs: round(sum(x['k'] + x['a'] for x in xs) / max(1, sum(x['d'] for x in xs)), 1)
-    out = {'n': len(hist), 'w': w, 'streak': st, 'on': len(on), 'on_w': sum(x['win'] for x in on), 'kda': kd(on or hist)}
+    out = {'n': len(hist), 'w': w, 'streak': st, 'on': len(on), 'on_w': sum(x['win'] for x in on), 'kda': history_kda(on or hist)}
     tags = []
     if len(on) >= len(hist) * .7 and len(on) >= 5: tags.append('играет почти только на нём')
     elif champ_id and not on: tags.append('не играл на нём недавно')
@@ -644,22 +652,23 @@ def history_patterns(hist, pos=None):
     if st <= -3: tilt.append(f'{plural(-st, "поражение", "поражения", "поражений")} подряд')
     last5 = hist[:5]
     if len(last5) == 5 and sum(not h['win'] for h in last5) >= 4 and st > -3: tilt.append(f'{sum(not h["win"] for h in last5)} из 5 последних проиграны')
-    ds = [h['d'] for h in hist]
-    if len(ds) >= 6:
+    ds = [h.get('d') for h in hist]
+    if len(ds) >= 6 and all(type(d) is int for d in ds):
         recent, before = sum(ds[:3]) / 3, sum(ds[3:]) / len(ds[3:])
         if recent >= before + 2 and recent >= 6: tilt.append(f'смертей всё больше: {recent:.0f} за игру против {before:.0f} раньше')
     if st >= 3: good.append(f'в форме, {plural(st, "победа", "победы", "побед")} подряд')
     games = [h for h in hist if h.get('dur', 0) >= 600]
     if len(games) < 3: return tilt, good, bad
     mins = sum(h['dur'] for h in games) / 60
-    n = len(games)
-    avg_d = sum(h['d'] for h in games) / n
-    kda = sum(h['k'] + h['a'] for h in games) / max(1, sum(h['d'] for h in games))
-    if avg_d <= 4: good.append(f'редко умирает ({avg_d:.1f} за игру)')
-    elif avg_d >= 7: bad.append(f'часто умирает ({avg_d:.1f} за игру)')
-    if kda >= 4: good.append(f'KDA {kda:.1f}')
-    elif kda <= 2: bad.append(f'KDA {kda:.1f}')
-    if 'cs' in games[0]:
+    if all(type(h.get('d')) is int for h in games):
+        avg_d = sum(h['d'] for h in games) / len(games)
+        if avg_d <= 4: good.append(f'редко умирает ({avg_d:.1f} за игру)')
+        elif avg_d >= 7: bad.append(f'часто умирает ({avg_d:.1f} за игру)')
+    if all(all(type(h.get(key)) is int for key in ('k', 'd', 'a')) for h in games):
+        kda = sum(h['k'] + h['a'] for h in games) / max(1, sum(h['d'] for h in games))
+        if kda >= 4: good.append(f'KDA {kda:.1f}')
+        elif kda <= 2: bad.append(f'KDA {kda:.1f}')
+    if all(all(type(h.get(key)) in (int, float) for key in ('cs', 'vis', 'dmg')) for h in games):
         sup = pos == 'UTILITY'
         csm = sum(h['cs'] for h in games) / mins
         if not sup:
@@ -892,11 +901,40 @@ def lola_api(ep, champ, role, region='all', *, patch='30', tier='emerald_plus'):
             f"&lane={LOLA_LANE.get(role, 'all')}&tier={tier}&queue=ranked&region={region}")
 
 
+def lola_euw_sample(raw, tier='emerald_plus'):
+    """Сверяем фильтры, если источник их вернул. В header.tier также бывает оценка чемпиона."""
+    if not isinstance(raw, dict):
+        return False
+    for key in ('header', 'stats', 'filters', 'response'):
+        context = raw.get(key)
+        if context is None:
+            continue
+        if not isinstance(context, dict):
+            return False
+        if 'region' in context and str(context['region']).lower() not in ('euw', 'euw1'):
+            return False
+        if 'tier' in context:
+            value = context['tier']
+            if key == 'header' and isinstance(value, str) and re.fullmatch(r'[SABCDF][+-]?', value):
+                continue
+            if not isinstance(value, str) or value.lower() != tier:
+                return False
+    return True
+
+
+def _valid_lola_pair(rate, edge, games):
+    # Сравнения с обеими границами отклоняют также NaN и бесконечности.
+    return (type(rate) in (int, float) and 0 <= rate <= 100
+            and type(edge) in (int, float) and -100 <= edge <= 100
+            and type(games) is int and 0 < games < 2**53)
+
+
 def lola_counters(j, data, min_n=150):
     """Ответ ep=counter -> {враг: (винрейт champ против него, Δ2, игр)}. Δ2 < 0 — champ проигрывает ему сверх ожидаемого.
     Редкие на линии чемпионы (меньше 0,4% матчапов) отбрасываем: высокий винрейт на 200 играх — шум, а не контрпик."""
-    rows = (j or {}).get('counters') or []
-    floor = max(min_n, sum(x.get('n', 0) for x in rows) * .004)
+    rows = [row for row in (j or {}).get('counters') or []
+            if isinstance(row, dict) and _valid_lola_pair(row.get('vsWr'), row.get('d2'), row.get('n'))]
+    floor = max(min_n, sum(x['n'] for x in rows) * .004)
     out = {}
     for x in rows:
         c = data.ids.get(str(x.get('cid')))
@@ -909,9 +947,15 @@ def lola_team(j, data, min_n=150):
     back = {v: k for k, v in LOLA_LANE.items()}
     out = {}
     for lane, rows in ((j or {}).get('team') or {}).items():
-        for cid, wr, d1, d2, pr, n in rows:
+        if lane not in back or not isinstance(rows, list):
+            continue
+        for row in rows:
+            if not isinstance(row, (tuple, list)) or len(row) != 6:
+                continue
+            cid, wr, _, d2, _, n = row
             c = data.ids.get(str(cid))
-            if c and n >= min_n: out[(back.get(lane, lane), c)] = (wr, d2, n)
+            if c and _valid_lola_pair(wr, d2, n) and n >= min_n:
+                out[(back[lane], c)] = (wr, d2, n)
     return out
 
 

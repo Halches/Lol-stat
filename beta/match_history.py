@@ -14,6 +14,12 @@ def history_match(row, queue_field="queue"):
             and not row.get("isCustomGame") and not row.get("isCustom") and not row.get("customGame"))
 
 
+def match_result(row):
+    """Ремейк остаётся в календаре, но у него нет зачётного исхода."""
+    win = row.get("win")
+    return win if not row.get("remake") and type(win) is bool else None
+
+
 def activity_days(matches, year, month, end):
     days = {}
     for row in matches:

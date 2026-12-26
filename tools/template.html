@@ -374,7 +374,7 @@ h2{font-size:17px}h3{font-size:14px}
 /* плиты без рамок */
 .chart,.tbl,.notes,.coach,.goal,.rec,.sk,.deaths,.dcard,.plate,.game,.coachoff{border:0}
 .rec:hover{border:0;background:var(--panel2)}
-.game{position:relative}.game.w,.game.l{border-left:0}
+.game{position:relative;scroll-margin-top:68px}.game.w,.game.l{border-left:0}
 .game>summary{position:relative}
 .game summary .ch>.ic{width:36px;height:36px;border-radius:50%}
 .game .build .ic.it{width:20px;height:20px;border-radius:4px}
@@ -395,6 +395,7 @@ tbody tr:nth-child(even)>td{background:color-mix(in srgb,var(--panel2) 60%,trans
 .msg.a{border-left-color:var(--gold)}
 .tabbar{display:none}
 @media (max-width:760px){
+  .game{scroll-margin-top:110px}
   #rolehistory .dcard th,#rolehistory .dcard td{padding-inline:4px}
   .top{flex-wrap:wrap;padding-block:10px}
   .brand{font-size:14px}.brand span{font-size:0}.brand span::after{content:"Разбор игр";font-size:14px}
@@ -765,7 +766,8 @@ function notes(list){
   // early deaths
   const many=ms.filter(m=>m.early_d>=2),few=ms.filter(m=>m.early_d<2);
   if(many.length>=3){
-    const s=`В ${many.length} из ${ms.length} игр 2+ смерти до 14 минуты. Винрейт в них ${wr(many)}%, без них ${wr(few)}%.`;
+    const comparison=few.length?`, без них ${wr(few)}%`:'';
+    const s=`В ${many.length} из ${ms.length} игр 2+ смерти до 14 минуты. Винрейт в них ${wr(many)}%${comparison}.`;
     (many.length/ms.length>0.35?bad:good).push(s+(many.length/ms.length>0.35?' Ранние смерти сейчас главный слив игр.':''));
   } else good.push(`Ранних смертей мало: 2+ смерти до 14 минуты только в ${many.length} из ${ms.length} игр.`);
   // farm
@@ -976,8 +978,12 @@ function activity(list){
     svg+=`<polygon points="${x(0)},${y(0)} ${p} ${x(roll.length-1)},${y(0)}" fill="var(--gold)" opacity=".12"/><polyline points="${p}" fill="none" stroke="var(--gold)" stroke-width="2.2"/><circle cx="${x(roll.length-1)}" cy="${y(roll[roll.length-1])}" r="4" fill="var(--gold)"/>`;
     svg+=`<text x="${pl}" y="${H-3}" font-size="11" fill="var(--muted)">старые</text><text x="${W-pr}" y="${H-3}" font-size="11" text-anchor="end" fill="var(--muted)">сейчас ${fmt(roll[roll.length-1],0)}%</text></svg>`}
   // streak
-  let st0=list[0].m.win,k=0;for(const r of list){if(r.m.win===st0)k++;else break}
-  el.innerHTML=`<div class="cal">${cells}</div><div class="legend"><span><i style="background:var(--win)"></i>больше побед</span><span><i style="background:var(--loss)"></i>больше поражений</span><span><i style="background:var(--gold)"></i>поровну</span><span>Чем ярче, тем больше игр. Сейчас серия: ${k} ${st0?'побед':'поражений'} подряд.</span></div>
+  // Фильтр результата и ограничение длины списка не должны склеивать или обрезать серии.
+  const history=allRows(true),st0=history[0].m.win;
+  let k=0;for(const r of history){if(r.m.win!==st0)break;k++}
+  const ending=new Intl.PluralRules('ru').select(k);
+  const outcome=st0?{one:'победа',few:'победы',many:'побед'}:{one:'поражение',few:'поражения',many:'поражений'};
+  el.innerHTML=`<div class="cal">${cells}</div><div class="legend"><span><i style="background:var(--win)"></i>больше побед</span><span><i style="background:var(--loss)"></i>больше поражений</span><span><i style="background:var(--gold)"></i>поровну</span><span>Чем ярче, тем больше игр. Сейчас серия: ${k} ${outcome[ending]} подряд.</span></div>
   <h3 style="margin-top:12px">Винрейт за последние 10 игр</h3>${svg||'<div class="empty">Нужно хотя бы 11 игр.</div>'}`;
 }
 
@@ -1193,8 +1199,9 @@ async function ask(q,review=null){
 }
 // game review
 const CR={};
+function reviewKey(id){return id+':'+DETAIL[id].m.who}
 function renderCR(el){
-  const id=el.dataset.id,s=CR[id]||{};
+  const id=el.dataset.id,s=CR[reviewKey(id)]||{};
   if(SAMPLE_STATE!=='on'){el.innerHTML=`<div class="ctitle"><h3>Разбор тренера</h3></div><div class="muted">Разбор завершённого матча доступен в <a href="${CLAUDE_URL}" target="_blank" rel="noopener noreferrer">версии сайта на Claude</a>.</div>`;return}
   el.innerHTML=`<div class="ctitle"><h3>Разбор тренера</h3></div>
     <div class="legend"><span>По кнопке Claude получит вопрос, роли, чемпионов, предметы, статистику и ход этого матча. Имена участников и номер матча не передаются автоматически.</span></div>
@@ -1203,12 +1210,30 @@ function renderCR(el){
     ${s.live||s.text?`<div class="msg a ${s.err?'err':''}">${md(s.live||s.text)}</div>`:''}`;
 }
 async function reviewGame(id){
-  if(!SAMPLE)return;const r=DETAIL[id];const el=document.querySelector(`.creview[data-id="${id}"]`);const q=(document.getElementById('crq-'+id)?.value||'').trim();
-  CR[id]={q,busy:true,ctl:new AbortController()};renderCR(el);
+  if(!SAMPLE||!DETAIL[id])return;
+  const r=DETAIL[id],key=reviewKey(id);
+  const panel=()=>document.querySelector(`.creview[data-id="${id}"]`);
+  const el=panel();if(!el||CR[key]?.busy)return;
+  const q=($('crq-'+id)?.value||'').trim();
+  const request={q,busy:true,ctl:new AbortController()};
+  CR[key]=request;renderCR(el);
+  // Карточку могли закрыть и открыть заново, в том числе за другого участника матча.
+  function refresh(){
+    if(reviewKey(id)!==key)return;
+    const current=panel();if(current)renderCR(current);
+  }
   const prompt=`${COACH_RULES} Здесь можно до 400 слов.\n\nРазбери одну игру как тренер: 1) Итог в одном предложении. 2) Линия: что пошло хорошо или плохо и почему, с минутами. 3) Смерти: какие были ошибками и чего стоили (объекты, золото). 4) Предметы и руны: подходили ли под врагов. 5) Три конкретных совета на следующие игры. Данных о позиционировании и видео нет, делай выводы осторожно и говори, где это догадка.${q?`\n\nОтдельно ответь на вопрос игрока: ${q}`:''}\n\nДАННЫЕ ИГРЫ\n${gameContext(r)}`;
-  try{const {text}=await SAMPLE(prompt,{signal:CR[id].ctl.signal,onText:({text})=>{CR[id].live=text;renderCR(el)}});CR[id]={q,text}}
-  catch(e){if(HIDE.includes(e.code)){SAMPLE_STATE='off'}CR[id]={q,text:e.text?e.text+'\n\n*(ответ прерван)*':errText(e),err:!e.text}}
-  renderCR(document.querySelector(`.creview[data-id="${id}"]`)||el);if(SAMPLE_STATE==='off')coachAvail();
+  try{
+    const {text}=await SAMPLE(prompt,{signal:request.ctl.signal,onText:({text})=>{
+      if(CR[key]!==request)return;
+      request.live=text;refresh();
+    }});
+    CR[key]={q,text};
+  }catch(e){
+    if(HIDE.includes(e.code))SAMPLE_STATE='off';
+    CR[key]={q,text:e.text?e.text+'\n\n*(ответ прерван)*':errText(e),err:!e.text};
+  }
+  refresh();if(SAMPLE_STATE==='off')coachAvail();
 }
 
 const C_ME='#d8a94a',C_FR='#9b5cf6',C_AL='#5b7fb0',C_EN='#c0504a';
@@ -1358,7 +1383,6 @@ function showGames(){
 }
 function render(){
   LIM=40;
-  try{localStorage.setItem('lolsite',JSON.stringify(st))}catch(e){}
   document.querySelectorAll('#who button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===st.who));
   document.querySelectorAll('#queue button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v===st.queue));
   document.querySelectorAll('#res button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.r===st.res));
@@ -1374,11 +1398,32 @@ function render(){
   $('nall').textContent=`Все ${TOTAL}`;$('cnt-games').textContent=list.length;$('cnt-champs').textContent=new Set(list.map(r=>r.m.c)).size;
   $('fbtn').textContent=`Фильтры · ${list.length===TOTAL?'все '+TOTAL:list.length+' игр'}`;
   showView();
+  try{localStorage.setItem('lolsite',JSON.stringify(st))}catch(e){}
 }
-$('games').addEventListener('toggle',async e=>{const d=e.target.querySelector('.detail');if(e.target.open&&d&&!d.childElementCount){const r=DETAIL[d.dataset.id];
-  if(!r.g.loaded){d.innerHTML='<div class="empty">Загружаю подробности игры…</div>';try{await loadChunk(r.g.ck)}catch(err){d.innerHTML='<div class="empty">Не удалось загрузить подробности. Обнови страницу.</div>';return}}
-  d.innerHTML=detailHTML(r);d.querySelectorAll('.creview').forEach(renderCR);d.querySelectorAll('.tmap').forEach(drawTM)}},true);
+async function showDetails(d){
+  const r=DETAIL[d.dataset.id];
+  try{
+    if(!r.g.loaded){
+      d.innerHTML='<div class="empty" role="status">Загружаю подробности игры…</div>';
+      await loadChunk(r.g.ck);
+      if(!r.g.loaded)throw new Error('В блоке нет полных данных матча');
+    }
+    if(d.isConnected===false)return;
+    d.innerHTML=detailHTML(r);
+    d.querySelectorAll('.creview').forEach(renderCR);
+    d.querySelectorAll('.tmap').forEach(drawTM);
+  }catch{
+    r.g.loaded=false;
+    d.innerHTML='<div class="empty" role="status">Не удалось загрузить подробности матча. <button type="button" class="cbtn" data-retry>Повторить загрузку</button></div>';
+  }
+}
+$('games').addEventListener('toggle',e=>{
+  const d=e.target.querySelector('.detail');
+  if(e.target.open&&d&&!d.childElementCount)return showDetails(d);
+},true);
 $('games').addEventListener('click',e=>{
+  const retry=e.target.closest('[data-retry]');
+  if(retry)return showDetails(retry.closest('.detail'));
   const kb=e.target.closest('[data-k]');
   if(kb){const det=kb.closest('.detail'),r=DETAIL[det.dataset.id];kb.parentNode.querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b===kb));kb.closest('.chart').querySelector('.pc').innerHTML=playersChart(r.g,r.m,kb.dataset.k);return}
   const lg=e.target.closest('.lg');
@@ -1406,20 +1451,28 @@ function nlab(){const v=+$('ngames').value;$('nlabel').textContent=v>=TOTAL?`в�
 let ntimer;
 $('ngames').addEventListener('input',e=>{const v=+e.target.value;st.n=v>=TOTAL?0:v;nlab();clearTimeout(ntimer);ntimer=setTimeout(render,180)});
 $('npre').addEventListener('click',e=>{const b=e.target.closest('[data-n]');if(!b)return;st.n=+b.dataset.n;render()});
-$('games').addEventListener('click',e=>{const b=e.target.closest('[data-cr]');if(b){reviewGame(b.dataset.cr);return}const s=e.target.closest('[data-crstop]');if(s)CR[s.dataset.crstop]?.ctl?.abort()});
+$('games').addEventListener('click',e=>{const b=e.target.closest('[data-cr]');if(b){reviewGame(b.dataset.cr);return}const s=e.target.closest('[data-crstop]');if(s)CR[reviewKey(s.dataset.crstop)]?.ctl?.abort()});
 $('games').addEventListener('input',e=>{const r=e.target.closest('[data-tmr]');if(!r)return;const el=r.closest('.tmap');TM[el.dataset.id].t=+r.value;drawTM(el)});
 $('games').addEventListener('click',e=>{const p=e.target.closest('[data-tmplay]');if(p){tmPlay(p.closest('.tmap'));return}const md_=e.target.closest('[data-tmm]');if(md_){const el=md_.closest('.tmap');TM[el.dataset.id].mode=md_.dataset.tmm;drawTM(el)}});
-const TABS={sum:['tiles','sumcols','skillsec'],week:['weeksec'],goals:['goalsec'],rating:['lpsec'],notes:['notesec'],
+const TAB_SECTIONS={sum:['tiles','sumcols','skillsec'],week:['weeksec'],goals:['goalsec'],rating:['lpsec'],notes:['notesec'],
   lane:['trendsec','lanesec'],impact:['impsec','duosec'],deaths:['deathsec'],ganks:['ganksec'],streak:['tiltsec','patchsec'],
   champs:['champsec'],mup:['mupsec','badsec'],builds:['buildsec'],mast:['mastsec'],em:['emsec'],
   games:['gamesec','cmp'],wl:['wlsec'],recs:['recsec'],act:['actsec'],arena:['arenasec']};
 const OLDTAB={over:'sum',fight:'deaths',champ:'champs',habit:'streak'};
+let TABS={};
 function goView(b){st.view=b.dataset.view;if(b.dataset.tab)st.tab=b.dataset.tab;showView();try{localStorage.setItem('lolsite',JSON.stringify(st))}catch(err){}
   window.scrollTo({top:0})}
 document.addEventListener('click',e=>{const b=e.target.closest('#view [data-view],#tabbar [data-view],.lnk[data-view]');if(b)goView(b)});
-function showView(){const v=st.view;$('coachview').hidden=v!=='coach';$('rolehistory').hidden=v!=='roles';$('statsview').hidden=v!=='stats';$('hero').classList.toggle('offtab',v!=='stats'||st.tab!=='sum');
-  if(OLDTAB[st.tab])st.tab=OLDTAB[st.tab];if(!TABS[st.tab])st.tab='sum';
-  Object.entries(TABS).forEach(([k,ids])=>ids.forEach(id=>{const e=$(id);if(e)e.classList.toggle('offtab',k!==st.tab)}));
+function updateTabs(){
+  TABS=Object.fromEntries(Object.entries(TAB_SECTIONS).filter(([,ids])=>ids.some(id=>!$(id).hidden)));
+  if(Object.hasOwn(OLDTAB,st.tab))st.tab=OLDTAB[st.tab];
+  if(!Object.hasOwn(TABS,st.tab))st.tab='sum';
+  document.querySelectorAll('#view [data-tab],#tabbar [data-tab]').forEach(b=>b.hidden=!Object.hasOwn(TABS,b.dataset.tab));
+}
+function showView(){
+  updateTabs();
+  const v=st.view;$('coachview').hidden=v!=='coach';$('rolehistory').hidden=v!=='roles';$('statsview').hidden=v!=='stats';$('hero').classList.toggle('offtab',v!=='stats'||st.tab!=='sum');
+  Object.entries(TAB_SECTIONS).forEach(([k,ids])=>ids.forEach(id=>$(id).classList.toggle('offtab',k!==st.tab)));
   document.querySelectorAll('#view button,#tabbar button').forEach(b=>{const on=v==='stats'?b.dataset.tab===st.tab:b.dataset.view===v;b.setAttribute('aria-pressed',on);const nv=b.parentNode.closest('#view');if(on&&nv&&nv.scrollWidth>nv.clientWidth)nv.scrollLeft=b.offsetLeft-40});coachScope();coachAvail();if(v==='roles')roleHistory()}
 $('quick').addEventListener('click',e=>{const b=e.target.closest('button');if(b)ask(b.textContent)});
 $('askform').addEventListener('submit',e=>{e.preventDefault();ask($('askq').value)});
@@ -1440,7 +1493,14 @@ function plates(){
     return `<button type="button" class="pc${dim}" data-pw="${PW(r)}">${em(r.q[0])}<div><div class="nm">${esc(r.name)}</div>${r.q.length?r.q.map(q=>`<div class="ln">${esc(q.t)} <b style="color:${tc(q)}">${esc(q.r)}</b> · ${esc(q.wl)}</div>`).join(''):'<div class="ln">без ранга</div>'}</div></button>`}).join('');
 }
 $('plates').onclick=e=>{const b=e.target.closest('[data-pw]');if(b){st.who=b.dataset.pw;render()}};
-function openGame(id){st.view='stats';st.tab='games';showView();if(!$('g-'+id)){const i=CUR.findIndex(r=>r.g.id===id);if(i>=LIM){LIM=i+1;showGames()}}
+function openGame(id){
+  const target=CUR.find(r=>r.g.id===id);if(!target)return;
+  st.view='stats';st.tab='games';showView();
+  if(!$('g-'+id)){
+    if(!qmatch(target)){Q='';$('gsearch').value=''}
+    LIM=Math.max(LIM,CUR.filter(qmatch).indexOf(target)+1);
+    showGames();
+  }
   const d=$('g-'+id);if(!d)return;d.open=true;d.scrollIntoView({behavior:'smooth',block:'start'});d.classList.add('flash');setTimeout(()=>d.classList.remove('flash'),1600)}
 $('lastbtn').onclick=()=>{if(CUR[0])openGame(CUR[0].g.id)};
 $('rolesbtn').onclick=()=>{st.view='roles';showView();window.scrollTo({top:0})};
@@ -1535,7 +1595,7 @@ function ganks(list){
   if(ds.length){
     const bins=Array.from({length:20},()=>({_:0}));ds.forEach(d=>bins[Math.floor(d[0])]._++);
     const peak=bins.reduce((b,x,i)=>x._>bins[b]._?i:b,0),pre6=ds.filter(d=>d[0]<6).length,kc={};ds.forEach(d=>{if(d[4])kc[d[4]]=(kc[d[4]]||0)+1});
-    const games=list.filter(r=>r.m.pos!=='JUNGLE').length||list.length;
+    const games=list.length;
     s+=`<h3>Когда тебя ганкают</h3><div class="legend" style="margin:2px 0 6px"><span>${ds.length} смертей с участием лесника до 20 минуты, ${fmt(ds.length/Math.max(1,games),2)} за игру. Пик: ${peak}–${peak+1} минута. До 6 минуты: ${fmt(pre6/ds.length*100,0)}%.</span></div>
       ${histo(bins,()=>'#9b5cf6','Смерти от ганков по минутам')}
       <div class="legend"><span>По горизонтали минута игры.</span></div>
@@ -1635,6 +1695,8 @@ function wrBars(rows_){
   return `<div class="dtypes">${rows_.map(([l,o])=>{const wr=o.n?o.w/o.n*100:0;return `<span>${l}</span><div class="tr"><u style="width:${wr}%;background:${o.n<10?'var(--muted)':wr>=52?'var(--win)':wr<=46?'var(--loss)':'var(--gold)'}"></u></div><em class="muted">${o.n?fmt(wr,0)+'%':'—'} · ${o.n} игр${o.n&&o.n<10?' · мало':''}</em>`}).join('')}</div>`;
 }
 function tilt(list){
+  // Для сравнения серии с остальными играми важны оба исхода в том же порядке.
+  if(st.res!=='all')list=allRows(true).slice(0,st.n||undefined);
   const ss=sessions(list),z=()=>({n:0,w:0}),after={'Первая игра за вечер':z(),'После победы':z(),'После 2 побед подряд':z(),'После поражения':z(),'После 2 поражений подряд':z(),'После 3+ поражений подряд':z()},num={'1-я':z(),'2-я':z(),'3-я':z(),'4-я':z(),'5-я и дальше':z()};
   const hrs=[['Утро, 6–12',6,12],['День, 12–18',12,18],['Вечер, 18–22',18,22],['Поздно, 22–2',22,26],['Ночь, 2–6',26,30]],byH=hrs.map(()=>z());
   ss.forEach(s=>{let ws=0,ls=0;s.forEach((r,i)=>{
@@ -1645,7 +1707,7 @@ function tilt(list){
   const lens=ss.map(s=>s.length),l2=after['После 2 поражений подряд'],l3=after['После 3+ поражений подряд'],first=after['Первая игра за вечер'];
   const bad=[l2,l3].reduce((a,o)=>({n:a.n+o.n,w:a.w+o.w}),z());
   let tip='';if(bad.n>=10){const wr=bad.w/bad.n*100,all=list.filter(r=>r.m.win).length/Math.max(1,list.length)*100;tip=wr<all-4?`После 2+ поражений подряд у тебя ${fmt(wr,0)}% побед против ${fmt(all,0)}% в среднем. Правило: два поражения подряд, и на сегодня хватит.`:`После 2+ поражений подряд винрейт ${fmt(wr,0)}%, почти как обычно (${fmt(all,0)}%): серии поражений тебя заметно не ломают.`}
-  $('tilt').innerHTML=`<div class="legend" style="margin:0 0 10px"><span>${ss.length} игровых сессий (перерыв больше 1,5 часа = новая сессия), в среднем ${fmt(avg(lens),1)} игры за раз. ${tip}</span></div>
+  $('tilt').innerHTML=`<div class="legend" style="margin:0 0 10px"><span>${st.res==='all'?'':'В сериях учтены и победы, и поражения. '}${ss.length} игровых сессий (перерыв больше 1,5 часа = новая сессия), в среднем ${fmt(avg(lens),1)} игры за раз. ${tip}</span></div>
     <div class="gk2"><div><h3 style="margin-bottom:6px">Что было в прошлой игре</h3>${wrBars(Object.entries(after))}</div>
     <div><h3 style="margin-bottom:6px">Какая по счёту игра за вечер</h3>${wrBars(Object.entries(num))}<h3 style="margin:14px 0 6px">Время суток</h3>${wrBars(hrs.map((h,i)=>[h[0],byH[i]]))}</div></div>
     <div class="legend"><span>Серый столбец: меньше 10 игр, выводы ненадёжны. Время по часовому поясу твоего устройства.</span></div>`;
@@ -1817,7 +1879,7 @@ function weekly(){
   $('week').innerHTML=`<div class="msg a clip" id="weekbody">${md(report)}</div><button type="button" class="cbtn" id="weekmore" style="margin-top:6px">Читать отчёт полностью</button><div class="legend">${title} · до ${esc(date)}</div>`;
 }
 const siteRequest={credentials:'omit',redirect:'error',referrerPolicy:'no-referrer'};
-fetch('data/weekly.json',siteRequest).then(r=>r.ok?r.json():null).then(j=>{WEEK=j;if(GAMES.length)weekly()}).catch(()=>{});
+fetch('data/weekly.json',siteRequest).then(r=>r.ok?r.json():null).then(j=>{WEEK=j;if(GAMES.length){weekly();updateTabs()}}).catch(()=>{});
 
 function mastery(){
   const L=(META.mastery&&META.mastery[st.who])||[];
@@ -1827,8 +1889,37 @@ function mastery(){
     <div class="mgrid">${L.slice(0,24).map(x=>`<div class="mrow">${cimg(x[0],'sm')}<span>${esc(cn(x[0]))}</span><div class="tr"><u style="width:${x[2]/mx*100}%"></u></div><em>${x[1]} ур. · ${fmt(x[2]/1000,0)}k</em><em>${played[x[0]]||0}</em></div>`).join('')}</div>`;
 }
 const CHUNKS={};
+function validDetail(d,g){
+  const numbers=a=>Array.isArray(a)&&a.every(Number.isFinite);
+  const pair=a=>numbers(a)&&a.length===2;
+  if(!numbers(d.gd)||d.gd.length<2||!numbers(d.xd)||d.xd.length!==d.gd.length||
+    !Array.isArray(d.parts)||d.parts.length!==g.parts.length||!d.parts.length||
+    !Array.isArray(d.kev)||!d.kev.every(pair)||!Array.isArray(d.obev)||!d.obev.every(e=>Number.isFinite(e?.t))||
+    typeof d.win100!=='boolean')return false;
+  if(!d.parts.every((p,i)=>p&&p.c===g.parts[i].c&&p.team===g.parts[i].team&&p.me===g.parts[i].me&&
+    numbers(p.items)&&numbers([p.k,p.d,p.a,p.cs,p.dmg,p.g])&&(!g.full||
+      (['sg','sx','sc'].every(k=>numbers(p[k])&&p[k].length===d.gd.length)&&
+       Array.isArray(p.buys)&&p.buys.every(pair)))))return false;
+  if(!g.full)return true;
+  return Array.isArray(d.ppos)&&d.ppos.length===d.parts.length&&
+    d.ppos.every(points=>Array.isArray(points)&&points.length===d.gd.length&&points.every(pair))&&
+    Array.isArray(d.kall)&&d.kall.every(k=>Array.isArray(k)&&k.length===6&&numbers(k.slice(0,5))&&
+      Number.isInteger(k[4])&&k[4]>=0&&k[4]<d.parts.length&&numbers(k[5]));
+}
 function loadChunk(i){
-  if(!CHUNKS[i])CHUNKS[i]=fetch(`data/d-${i}.json`,siteRequest).then(r=>{if(!r.ok)throw new Error(r.status);return r.json()}).then(arr=>{arr.forEach(d=>{const g=Object.hasOwn(GBY,d.id)&&GBY[d.id];if(g&&g.ck===i){for(const k of ['parts','gd','xd','kev','obev','obj','ppos','kall','win100'])if(Object.hasOwn(d,k))g[k]=d[k];g.loaded=true}})}).catch(e=>{delete CHUNKS[i];throw e});
+  // Делим запрос между одновременно открытыми карточками. В памяти остаются только проверенные матчи.
+  if(!CHUNKS[i])CHUNKS[i]=fetch(`data/d-${i}.json`,{...siteRequest,cache:'no-cache'})
+    .then(r=>{if(!r.ok)throw new Error(r.status);return r.json()})
+    .then(arr=>{
+      if(!Array.isArray(arr))throw new Error('Неизвестный формат подробностей');
+      for(const d of arr){
+        const g=d&&Object.hasOwn(GBY,d.id)&&GBY[d.id];
+        if(!g||g.ck!==i||g.loaded||!validDetail(d,g))continue;
+        for(const k of ['parts','gd','xd','kev','obev','obj','win100'])g[k]=d[k];
+        if(g.full){g.ppos=d.ppos;g.kall=d.kall}
+        g.loaded=true;
+      }
+    }).finally(()=>{delete CHUNKS[i]});
   return CHUNKS[i];
 }
 $('games').innerHTML='<div class="empty">Загружаю игры…</div>';

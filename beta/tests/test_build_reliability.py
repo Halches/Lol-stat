@@ -15,6 +15,12 @@ from lcu import LCU
 from test_build_compatibility import recommended_page
 
 
+def unavailable(test, url=None):
+    error = HTTPError(url, 503, 'unavailable', {}, None)
+    test.addCleanup(error.close)
+    return error
+
+
 class ReliabilityTests(unittest.TestCase):
     def setUp(self):
         self.catalog = {'patch': '16.23.1', 'ids': {'112': 'Viktor'},
@@ -62,7 +68,7 @@ class ReliabilityTests(unittest.TestCase):
             return copy.deepcopy(collection)
         adapter.call = call
         self.assertTrue(self.export()['itemsSaved'])
-        self.assertEqual(calls, ['GET', 'PUT', 'GET'])
+        self.assertEqual(calls, ['GET', 'GET', 'PUT', 'GET'])
         self.assertEqual(collection['itemSets'][0], personal)
         self.assertNotIn('sortrank', collection['itemSets'][1])
         self.assertNotIn('priority', collection['itemSets'][1])
@@ -72,7 +78,7 @@ class ReliabilityTests(unittest.TestCase):
                                        revision=shown['revision'])
         self.assertTrue(result['itemsSaved'])
         self.assertEqual(result['results'], ['Набор предметов добавлен'])
-        self.assertEqual(calls, ['GET', 'PUT', 'GET', 'GET'])
+        self.assertEqual(calls, ['GET', 'GET', 'PUT', 'GET', 'GET'])
         self.client.set_runes.assert_not_called()
         self.client.set_spells.assert_not_called()
 
@@ -94,6 +100,46 @@ class ReliabilityTests(unittest.TestCase):
         self.client.set_items.assert_not_called()
         self.client.set_spells.assert_not_called()
 
+    def test_import_rejects_any_explicit_map_conflict_even_without_draft_map(self):
+        key = list(self.companion.build_key)
+        revision = self.companion.visible_builds()['pick']['revision']
+        draft = self.client.champ_select.return_value
+        flow = self.client.call.return_value
+        game = flow['gameData']
+        flow['map'] = {'id': 11}
+        game['queue']['mapId'] = 11
+        game['mapId'] = 11
+        for record, field in ((flow['map'], 'id'), (game['queue'], 'mapId'), (game, 'mapId'), (draft, 'mapId')):
+            with self.subTest(record=record, field=field), patch.dict(record, {field: 12}):
+                result = self.companion.export(key, 'pick', revision=revision,
+                                               selected_parts=['spells', 'runes', 'items'])
+                self.assertIn('драфт', result['results'][0])
+                self.export()
+                self.client.set_spells.assert_not_called()
+                self.client.set_runes.assert_not_called()
+                self.client.set_items.assert_not_called()
+        self.assertTrue(self.export()['itemsSaved'])
+
+    def test_renewed_confirmation_fails_if_gameflow_map_changed(self):
+        valid = self.client.call.return_value
+        self.client.call.side_effect = [valid, dict(valid, map={'id': 12})]
+        self.client.set_spells.side_effect = lambda *args, **kw: bool(kw['draft_session']())
+        result = self.export(spells_only=True)
+        self.assertEqual(result['results'], ['Заклинания не применены'])
+
+    def test_public_item_snapshot_preserves_maps_for_rift_items(self):
+        catalog = worker.read_catalog()
+        self.assertTrue(catalog['items'])
+        self.assertTrue(all(item['maps']['11'] is True for item in catalog['items'].values()))
+        self.assertTrue(all(key.isdecimal() and type(value) is bool
+                            for item in catalog['items'].values() for key, value in item['maps'].items()))
+        build = dict(self.build, patch=catalog['patch'], queueId=420,
+                     sets=[('Виктор', [('Основа', [3089, 3157])])])
+        result = check_build(catalog, build, champion='Viktor', role='MIDDLE',
+                             game_patch=catalog['patch'], parts=('items',))
+        self.assertTrue(result['ok'], result)
+        self.assertFalse(result['warnings'])
+
     def test_installed_old_patch_blocks_import_even_with_matching_build_and_catalog(self):
         self.client.game_version.return_value = '16.22'
         for spells_only, parts in ((False, {'runes', 'items'}), (True, {'spells'})):
@@ -108,7 +154,7 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_failed_fresh_read_does_not_allow_import_after_known_patch_conflict(self):
         self.client.game_version.side_effect = [
-            '16.22', HTTPError(None, 503, 'unavailable', {}, None),
+            '16.22', unavailable(self),
         ]
         self.assertIn('16.22', ' '.join(self.export()['results']))
         second = self.export(spells_only=True)
@@ -119,7 +165,7 @@ class ReliabilityTests(unittest.TestCase):
         self.client.set_spells.assert_not_called()
 
     def test_unavailable_installed_patch_warns_during_import(self):
-        self.client.game_version.side_effect = HTTPError(None, 503, 'unavailable', {}, None)
+        self.client.game_version.side_effect = unavailable(self)
         result = self.export()
         self.assertIn('Руны применены', result['results'])
         self.assertTrue(any('патч игры' in text.lower() for text in result['compatibility']['warnings']))
@@ -183,7 +229,7 @@ class ReliabilityTests(unittest.TestCase):
                  base + 'item.json': {'data': {'3157': {'name': 'Жоня', 'maps': {'11': True}}}}}
         def response(url):
             if url.endswith('summoner.json'):
-                raise HTTPError(url, 503, 'Unavailable', {}, None)
+                raise unavailable(self, url)
             return feeds[url]
         with patch('desktop.worker.get_json', side_effect=response):
             updated = Companion.update_catalog(self.catalog)
@@ -342,10 +388,18 @@ class ReliabilityTests(unittest.TestCase):
             self.assertIn('мейнеры', options['otp:1']['source'])
             self.assertEqual(get.call_args.args[0], 'https://a1.lolalytics.com/mega/?ep=build-full&v=1&patch=16.23'
                              '&c=viktor&lane=middle&tier=1trick&queue=ranked&region=euw')
-            for wrong in (dict(patch='16.22'), dict(cid=245), dict(lane='top'), dict(queue=450)):
+            for supplied in (dict(tier='1trick', region='euw'), dict(tier='B'), dict(tier='S+', region='EUW')):
+                raw['header'] = dict(header, **supplied)
+                self.assertIn('otp:1', worker.load_specialists(*args))
+            for wrong in (dict(patch='16.22'), dict(cid=245), dict(lane='top'), dict(queue=450),
+                          dict(region='kr'), dict(tier='emerald_plus'), dict(tier='emerald_plus', region='kr')):
                 with self.subTest(wrong=wrong):
                     raw['header'] = dict(header, **wrong)
                     self.assertEqual(worker.load_specialists(*args), {})
+            raw.update(header=dict(header, tier='B'), filters={'tier': 'emerald_plus'})
+            self.assertEqual(worker.load_specialists(*args), {})
+            self.assertIsNotNone(worker.read_build_response(*args))
+            del raw['filters']
             raw.update(header=header, response={'valid': False})
             self.assertEqual(worker.load_specialists(*args), {})
 
@@ -362,7 +416,7 @@ class ReliabilityTests(unittest.TestCase):
 
     def test_confirmed_game_patch_survives_riot_retry_on_same_connection(self):
         self.client.game_version.side_effect = [
-            '16.22', HTTPError(None, 503, 'unavailable', {}, None),
+            '16.22', unavailable(self),
         ]
         self.client.recommended_pages.return_value = []
         for now in (100, 132):
@@ -419,7 +473,7 @@ class RiotLoadTests(unittest.TestCase):
         return load_riot_build(self.catalog, self.client, 'Viktor', 'MIDDLE', 112)
 
     def test_version_http_error_does_not_discard_valid_pages(self):
-        responses = [HTTPError(None, 503, 'unavailable', {}, None), [recommended_page()]]
+        responses = [unavailable(self), [recommended_page()]]
         with patch('lcu._req', side_effect=responses):
             builds, version = self.load()
         self.assertIn('riot', builds)
@@ -427,7 +481,7 @@ class RiotLoadTests(unittest.TestCase):
         self.assertIsNone(version)
 
     def test_recommendations_http_error_does_not_discard_known_version(self):
-        responses = ['16.22.1', HTTPError(None, 503, 'unavailable', {}, None)]
+        responses = ['16.22.1', unavailable(self)]
         with patch('lcu._req', side_effect=responses):
             self.assertEqual(self.load(), ({}, '16.22'))
 

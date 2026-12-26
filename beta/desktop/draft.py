@@ -115,8 +115,9 @@ def game_caption(mid, entry):
 
 
 def match_facts(mid, entry):
+    kda = " / ".join(str(entry[key]) if entry.get(key) is not None else "—" for key in ("kills", "deaths", "assists"))
     fields = [mid, f"{entry['champion']} · {ROLES.get(entry['role'], 'Роль неизвестна')}",
-              f"{entry['kills']} / {entry['deaths']} / {entry['assists']}   ·   {entry['duration']//60} мин"]
+              f"{kda}   ·   {entry['duration']//60} мин"]
     for key, name in (("cs", "CS"), ("damage", "Урон"), ("vision", "Обзор")):
         value = entry.get(key)
         if type(value) in (int, float):
@@ -195,6 +196,16 @@ class CommentPopup(QDialog):
             rows.setContentsMargins(scrollbar_width, 0, 0, 0)
         self.scroll.setFixedHeight(275 if evidence else min(248, list_height))
         layout.addWidget(self.scroll)
+
+    def hideEvent(self, event):
+        # Закрытие через Esc, щелчок вне окна и window.close проходит через Qt.
+        # Снимаем ID сразу, не дожидаясь отложенного удаления виджета.
+        self.setProperty("automationRetired", True)
+        owner = self.parentWidget()
+        if getattr(owner, "comment_popup", None) is self:
+            owner.comment_popup = owner.popup_anchor = None
+        super().hideEvent(event)
+        self.deleteLater()
 
     def show_anchored(self, anchor):
         self.adjustSize()
@@ -394,7 +405,8 @@ class ChampionCard(QWidget):
             state = profile.get("status")
             if state == "ready":
                 games, wins, kda = profile["n"], profile["w"], profile["kda"]
-                stats = f"{wins}/{games} побед  ·  KDA {kda:.1f}".replace(".", ",")
+                ratio = f"{kda:.1f}".replace(".", ",") if kda is not None else "—"
+                stats = f"{wins}/{games} побед  ·  KDA {ratio}"
                 detail = f"Недавние матчи Solo/Duo · {wins} побед из {games}. KDA — по выборке на пике или по всем играм."
                 if profile["on"]:
                     detail += f" На чемпионе побед {profile['on_w']} из {profile['on']}."
@@ -447,10 +459,6 @@ class ChampionCard(QWidget):
     def close_comment_popup(self):
         if self.comment_popup is not None:
             self.comment_popup.close()
-            self.comment_popup.setParent(None)
-            self.comment_popup.deleteLater()
-            self.comment_popup = None
-            self.popup_anchor = None
 
     def hideEvent(self, event):
         self.close_comment_popup()

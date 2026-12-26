@@ -34,7 +34,8 @@ window.status = QLabel("")
 window.notice = QLabel("")
 window.preview_message = QLabel("")
 window.preview_job = window.export_job = window.latest_match = None
-window.updates_page = SimpleNamespace(version="fixture", available=None, job=None, status=QLabel(""))
+window.updates_page = SimpleNamespace(version="fixture", available=None, job=None, status=QLabel(""),
+                                      downloaded=None, can_restart=lambda: True, cleanup_state=lambda: {"status": "idle"})
 window.home_page = marker
 window.draft_active = False
 window.is_home = lambda: True

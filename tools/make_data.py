@@ -5,15 +5,21 @@ import history_archive
 from site_data import public_arena
 HERE = os.path.dirname(os.path.abspath(__file__))
 T = HERE
-def load(p): return json.load(open(os.path.join(T, p), encoding='utf-8'))
+def load(p):
+    with open(os.path.join(T, p), encoding='utf-8') as stream:
+        return json.load(stream)
 
 games = load('games.json')
 icons = load('icons.json')
 lola = load('lola.json')
 arena = load('arena.json') if os.path.exists(os.path.join(T, 'arena.json')) else []
 champs = load('dd/champion.json')['data']
-items = load('dd/item.json')['data']
-patch = open(os.path.join(T, 'dd/ver')).read().strip()
+item_catalog = load('dd/item.json')
+items = item_catalog['data']
+with open(os.path.join(T, 'dd/ver'), encoding='utf-8') as stream:
+    patch = stream.read().strip()
+if item_catalog.get('version', patch) != patch:
+    raise ValueError('Версия предметов не совпадает с патчем справочника')
 
 POOLS = {'halch': {'TOP': ['Sett', 'Aatrox', 'Camille', 'DrMundo', 'Garen', 'Irelia'], 'JUNGLE': ['RekSai', 'Sylas', 'Ivern', 'Karthus'],
                    'MIDDLE': ['Viktor', 'Leblanc', 'AurelionSol', 'Sylas'], 'BOTTOM': ['Viktor', 'Aphelios', 'Jinx', 'Jhin'], 'UTILITY': ['Rakan']},
@@ -52,8 +58,8 @@ out = {
     'names': {k: v['name'] for k, v in champs.items()} | icons.get('names', {}),
     'ids': {v['key']: k for k, v in champs.items()},
     'items': {k: {'g': v['gold']['total'], 'n': v['name'], 'tags': v.get('tags', []), 'done': not v.get('into') and v['gold']['total'] >= 2000,
-                  'from': v.get('from', [])}
-              for k, v in items.items() if v.get('maps', {}).get('11', True)},
+                  'from': v.get('from', []), 'maps': v['maps']}
+              for k, v in items.items() if isinstance(v.get('maps'), dict) and v['maps'].get('11') is True},
     'lola': {k: v for k, v in lola.items() if not k.startswith('_')},
     'champs': {k: {'tags': v.get('tags', []), 'atk': v['info']['attack'], 'mag': v['info']['magic'], 'def': v['info']['defense']}
                for k, v in champs.items()},
@@ -62,5 +68,6 @@ out = {
 }
 history_archive.attach(out,history_archive.build(games))
 p = os.path.join(HERE, '..', 'beta', 'data.json')
-json.dump(out, open(p, 'w', encoding='utf-8'), ensure_ascii=False, separators=(',', ':'))
+with open(p, 'w', encoding='utf-8') as stream:
+    json.dump(out, stream, ensure_ascii=False, separators=(',', ':'))
 print('data.json', os.path.getsize(p) // 1024, 'КБ, игр:', sum(len(v['g']) for v in players.values()))

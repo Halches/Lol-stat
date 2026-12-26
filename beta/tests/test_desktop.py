@@ -71,6 +71,7 @@ class GameflowTests(unittest.TestCase):
 
     def test_gameflow_error_during_stats_keeps_pending_match_until_scoreboard(self):
         unavailable = HTTPError("https://127.0.0.1", 503, "Unavailable", {}, None)
+        self.addCleanup(unavailable.close)
         playing, waiting, disconnected, unavailable_stats, scoreboard = self.snapshots(
             gameflow("InProgress", 204, 420), gameflow("WaitingForStats"), None,
             unavailable, gameflow("EndOfGame"),

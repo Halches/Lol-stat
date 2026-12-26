@@ -255,6 +255,9 @@ class ChampionJournal(QWidget):
         special = mode in ("synergy", "mastery")
         self.special.setVisible(special)
         self.list.setVisible(not special)
+        if special:
+            # У скрытого списка не должно оставаться действий прежнего профиля.
+            self.list.populate([], False)
         if mode == "mastery":
             self.special.populate(mode, self.profile.get("mastery") or [], "Очки мастерства из клиента League of Legends",
                                   "Нет очков мастерства." if self.profile.get("mastery") is not None else

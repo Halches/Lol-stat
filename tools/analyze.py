@@ -1,5 +1,5 @@
 import json,glob,os
-from fetch import has_result
+from fetch import has_result, valid_timeline
 from players import NAMES
 from site_data import public_game
 def _seg(px,py,ax,ay,bx,by):
@@ -12,28 +12,25 @@ def lane_of(x,y):
   return k if d[k]<1600 else 'jg'
 D='data'
 profiles=f'{D}/profiles.json'
-P=json.load(open(profiles)) if os.path.isfile(profiles) else {}
+def read_json(path):
+  with open(path, encoding='utf-8') as source:
+    return json.load(source)
+
+P=read_json(profiles) if os.path.isfile(profiles) else {}
 RID={name.lower():who for who,name in NAMES.items()}
 who_of=lambda p:P.get(p.get('puuid')) if P else RID.get(f"{p.get('riotIdGameName','')}#{p.get('riotIdTagline','')}".lower())
 Q={420:'Соло/дуо',440:'Флекс',400:'Обычная (драфт)',430:'Обычная (вслепую)',490:'Быстрая игра',480:'Быстрая игра'}
-champ=json.load(open('dd/champion.json'))['data']
-ITEMS=json.load(open('dd/item.json'))['data']
+champ=read_json('dd/champion.json')['data']
+ITEMS=read_json('dd/item.json')['data']
 cid={int(v['key']):(k,v['name']) for k,v in champ.items()}
-games=[]
-for f in sorted(glob.glob(f'{D}/EUW1_*[0-9].json')):
-  try: x=json.load(open(f))
-  except Exception: continue
-  if not x: continue
+def analyze(x,tl):
   i=x['info']
-  if i['queueId'] not in Q or i['gameDuration']<600 or not has_result(i): continue
-  tlf=f.replace('.json','_tl.json')
-  try: tl=json.load(open(tlf)) if os.path.exists(tlf) else None
-  except Exception: tl=None
-  if not tl: continue
+  if i['queueId'] not in Q or i['gameDuration']<600 or not has_result(i): return
+  if not valid_timeline(tl['info'],i['participants']): return
   dur=i['gameDuration']/60
   parts=i['participants']
   byid={p['participantId']:p for p in parts}
-  frames=tl['info']['frames'] if tl else []
+  frames=tl['info']['frames']
   def fr(minute,pid):
     if minute<len(frames): return frames[minute]['participantFrames'][str(pid)]
   # team gold diff per minute (team 100 minus 200)
@@ -152,15 +149,37 @@ for f in sorted(glob.glob(f'{D}/EUW1_*[0-9].json')):
     for k in ('taken','obj','cc','heal','pid'): q.pop(k,None)
   ppos=[[[round(fm['participantFrames'][str(k)].get('position',{}).get('x',0)/10),round(fm['participantFrames'][str(k)].get('position',{}).get('y',0)/10)] for fm in frames] for k in sorted(byid)]
   kall=[[round(e['timestamp']/60000,2),round(e.get('position',{}).get('x',0)/10),round(e.get('position',{}).get('y',0)/10),e.get('killerId',0)-1,e['victimId']-1,[a_-1 for a_ in (e.get('assistingParticipantIds') or [])]] for e in kills]
-  games.append(dict(ppos=ppos,kall=kall,id=x['metadata']['matchId'],q=i['queueId'],qn=Q[i['queueId']],start=i['gameStartTimestamp'],dur=round(dur,1),
+  if not me_list: return
+  return dict(ppos=ppos,kall=kall,id=x['metadata']['matchId'],q=i['queueId'],qn=Q[i['queueId']],start=i['gameStartTimestamp'],dur=round(dur,1),
     ver='.'.join(i['gameVersion'].split('.')[:2]),win100=teams[100]['win'],
     obj={t:{k:v['kills'] for k,v in teams[t]['objectives'].items()} for t in teams},
     gd=gd,xd=xd,kev=[[round(e['timestamp']/60000,1),byid[e['killerId']]['teamId'] if e.get('killerId') in byid else 300-byid[e['victimId']]['teamId']] for e in kills],parts=plist,me=me_list,
     obev=[dict(t=round(e['timestamp']/60000,1),type=e.get('monsterType') or e.get('buildingType'),sub=e.get('monsterSubType') or e.get('towerType'),
-      team=(e.get('killerTeamId') or (300-e['teamId'] if e.get('teamId') else None))) for e in obj]))
+      team=(e.get('killerTeamId') or (300-e['teamId'] if e.get('teamId') else None))) for e in obj])
+
+games=[]
+skipped=0
+for f in sorted(glob.glob(f'{D}/EUW1_*[0-9].json')):
+  try:
+    mid=os.path.splitext(os.path.basename(f))[0]
+    match=read_json(f)
+    timeline=read_json(f[:-5]+'_tl.json')
+    if mid!=match['metadata']['matchId'] or mid!=timeline['metadata']['matchId']:
+      skipped+=1
+      continue
+    game=analyze(match,timeline)
+    if game:
+      games.append(game)
+    else:
+      skipped+=1
+  except (FileNotFoundError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+    # Не подтверждаем повреждённую запись. fetch --acknowledge оставит её в очереди.
+    skipped+=1
+if skipped:
+  print('Пропущено неполных или неподходящих записей:',skipped)
 if os.path.exists('games.json'):
   new_ids={g['id'] for g in games}
-  games+=[g for g in json.load(open('games.json',encoding='utf-8')) if g['id'] not in new_ids]
+  games+=[g for g in read_json('games.json') if g['id'] not in new_ids]
 games.sort(key=lambda g:-g['start'])
 cnt={'halch':0,'drv':0}
 for g in games:
@@ -173,5 +192,7 @@ for g in games:
     for p in g['parts']:
       for k in ('sg','sx','sc','buys'): p.pop(k,None)
     g.pop('ppos',None); g.pop('kall',None)
-json.dump([public_game(game) for game in games],open('games.json','w',encoding='utf-8'),ensure_ascii=False,separators=(',',':'))
+published=[public_game(game) for game in games]
+with open('games.json','w',encoding='utf-8') as output:
+  json.dump(published,output,ensure_ascii=False,separators=(',',':'))
 print(len(games), os.path.getsize('games.json'))

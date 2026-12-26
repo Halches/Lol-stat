@@ -114,7 +114,8 @@ def live_cards(raw, catalog, role="", build=None, quick_buy=None, *, options=Non
         "lines": [f"{name} · {cost if cost is not None else '—'}" for _, name, cost, _ in rows],
         "visual": {"version": version, "rows": rows, "unknown": missing, "stale": False},
     }
-    if not missing and game.enemies:
+    complete = len(game.allies) == len(game.enemies) == 5 and len({p["riot"] for p in game.players if p["riot"]}) == 10
+    if not missing and game.enemies and (options.get("queue") not in (420, 440) or complete):
         cards["tab"] = {"title": "Предметы команд · Tab", "lines": [f"Перевес: {game.gold_diff():+.0f}"]}
         differences = []
         for role_key in ("TOP", "JUNGLE", "MIDDLE", "BOTTOM", "UTILITY"):

@@ -21,7 +21,8 @@ out=[]
 if os.path.exists('arena.json'):
   with open('arena.json', encoding='utf-8') as source:
     out=json.load(source)
-have={g['id'] for g in out}
+have={(g['id'],g['who']) for g in out}
+before=len(have)
 pu=puuids(K)
 ids=set()
 for w,p in pu.items():
@@ -29,9 +30,10 @@ for w,p in pu.items():
   while True:
     l=get(B+f'by-puuid/{p}/ids?queue=1700&startTime={SEASON}&start={st}&count=100')
     if not isinstance(l,list): raise ValueError('Riot не вернул список матчей Арены')
-    ids.update(match_id(mid) for mid in l); st+=100
+    ids.update((match_id(mid),w) for mid in l); st+=100
     if len(l)<100: break
-new=sorted(ids-have)
+# Один запрос на общую игру. Место каждого профиля может появиться в разное время.
+new=sorted({mid for mid,_ in ids-have})
 print('arena new',len(new),file=sys.stderr)
 
 mine={p:w for w,p in pu.items()}
@@ -41,7 +43,7 @@ for m in new:
   i=x['info'];ps=i['participants']
   for p in ps:
     w=mine.get(p['puuid'])
-    if not w: continue
+    if not w or (m,w) in have: continue
     place=p.get('placement') or p.get('subteamPlacement')
     if type(place) is not int or place<=0: continue
     mate=next((q for q in ps if q['puuid']!=p['puuid'] and q.get('playerSubteamId')==p.get('playerSubteamId')),{})
@@ -49,6 +51,7 @@ for m in new:
       'place':place,'k':p['kills'],'d':p['deaths'],'a':p['assists'],
       'dmg':p['totalDamageDealtToChampions'],'pc':mate.get('championName'),
       'pn':f"{mate.get('riotIdGameName','')}#{mate.get('riotIdTagline','')}" if mate else ''})
+    have.add((m,w))
 out.sort(key=lambda g:-g['t'])
 with open('arena.json','w',encoding='utf-8') as output:
   json.dump([public_arena(game) for game in out],output,ensure_ascii=False,separators=(',',':'))
@@ -56,4 +59,4 @@ print('arena total',len(out),file=sys.stderr)
 
 if os.environ.get('GITHUB_OUTPUT'):
   with open(os.environ['GITHUB_OUTPUT'],'a') as stream:
-    print(f'arena={len({g["id"] for g in out} - have)}', file=stream)
+    print(f'arena={len(have)-before}', file=stream)

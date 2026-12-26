@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from core import ladder
-from match_history import activity_days, history_match
+from match_history import activity_days, history_match, match_result
 from desktop.coach_data import position
 from desktop.profile_memory import read_copy, write_copy
 
@@ -143,8 +143,8 @@ def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZ
     timestamp = int(now.timestamp() * 1000)
     weekly = {}
     for key, queue in QUEUES.items():
-        results = [row["win"] for row in games
-                   if row.get("q") == queue and week <= started_at(row) <= timestamp and type(row.get("win")) is bool]
+        results = [row["win"] for row in games if row.get("q") == queue
+                   and week <= started_at(row) <= timestamp and match_result(row) is not None]
         weekly[key] = {"wins": sum(results), "games": len(results),
                        "complete": available and (settled or oldest is not None and oldest < week)}
 
@@ -153,7 +153,7 @@ def read_home(client, catalog, rank_history, now=None, *, history_limit=PAGE_SIZ
         champion = catalog["ids"].get(str(row.get("champ")))
         matches.append({
             "id": f"EUW1_{row['gid']}", "champion": catalog["names"].get(champion, champion),
-            "portrait": champion, "assetVersion": catalog["patch"], "win": row.get("win"),
+            "portrait": champion, "assetVersion": catalog["patch"], "win": match_result(row),
             "allies": [catalog["ids"][str(cid)] for cid in row.get("allies", []) if str(cid) in catalog["ids"]],
             "kda": [row.get(stat) for stat in ("k", "d", "a")], "playedAt": started_at(row),
             "position": position({"timeline": {"lane": row.get("lane"), "role": row.get("role")}}),

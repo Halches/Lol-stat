@@ -127,7 +127,8 @@ def session_form(games, role, now):
     def same_position(group):
         return [g for g in group if role and player_traits.role_of(g) == role]
     active, typical = same_position(active), same_position(typical)[:10]
-    if not active or len(typical) < 3:
+    if (not active or len(typical) < 3
+            or any(any(type(g.get(k)) is not int for k in ("k", "d", "a")) for g in active + typical)):
         return None
     def form(group):
         return {"matches": match_ids(group), "count": len(group), "wins": sum(g["win"] for g in group),
@@ -148,10 +149,6 @@ def describe_profile(raw, champion_id, role, *, now=None, names=None):
         result["status"] = "unavailable" if history is None else "insufficient"
         return result
 
-    # Паттерны, для которых нужен полный набор полей, исключаем при неполных ответах клиента.
-    fields = ("cs", "vis", "dmg")
-    if not all(all(type(g.get(key)) in (int, float) for key in fields) for g in games):
-        games = [{k:v for k,v in g.items() if k != "cs"} for g in games]
     games.sort(key=lambda g: g.get("t") or 0, reverse=True)
     summary = core.summarize_history(games, champion_id, role)
     result.update({key: summary[key] for key in ("n", "w", "on", "on_w", "kda")})
@@ -206,7 +203,7 @@ def describe_profile(raw, champion_id, role, *, now=None, names=None):
             matches=current["matches"] + usual["matches"]))
     result["evidence"] = {
         f"EUW1_{g['gid']}": dict(playedAt=g.get("t"), win=g["win"], champion=(names or {}).get(str(g["champ"]), g["champ"]),
-            role=player_traits.role_of(g), duration=g["dur"], kills=g["k"], deaths=g["d"], assists=g["a"],
+            role=player_traits.role_of(g), duration=g["dur"], kills=g.get("k"), deaths=g.get("d"), assists=g.get("a"),
             cs=g.get("cs"), damage=g.get("dmg"), vision=g.get("visionScore", g.get("vis")))
         for g in games if type(g.get("gid")) is int and g["gid"] > 0}
     for tag in result["tags"]:

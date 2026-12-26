@@ -40,7 +40,7 @@ def fetch_suggestions(catalog, side, champion, cid, role, fetch_json):
         if endpoint == "counter":
             url += "&vslane=" + core.LOLA_LANE.get(lane, "all")
         response = fetch_json(url)
-        if (response.get("response") or {}).get("valid") is not True:
+        if not core.lola_euw_sample(response) or (response.get("response") or {}).get("valid") is not True:
             return None
         for context in (response.get("stats"), response.get("header")):
             if context is not None and (not isinstance(context, dict)
@@ -55,9 +55,12 @@ def fetch_suggestions(catalog, side, champion, cid, role, fetch_json):
     if side == "enemies" or role is None:
         response = request("counter", role)
         stats = (response or {}).get("stats") or {}
+        header = (response or {}).get("header") or {}
         expected = core.LOLA_LANE[role] if role else stats.get("defaultLane")
-        if (expected not in LANE_ROLES or str(stats.get("cid")) != str(cid)
-                or stats.get("lane") != expected or stats.get("vsLane") != expected):
+        if (not isinstance(expected, str) or expected not in LANE_ROLES or str(stats.get("cid")) != str(cid)
+                or stats.get("lane") != expected or stats.get("vsLane") != expected
+                or header.get("lane", expected) != expected or header.get("vsLane", expected) != expected
+                or (not role and header.get("defaultLane", expected) != expected)):
             return None
         role = LANE_ROLES[expected]
     if side == "enemies":

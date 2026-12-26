@@ -53,6 +53,12 @@ def audit(path):
     catalogue = json.loads(pack.extract("catalog.json"))
     check(not {"games", "matches", "history", "players", "profile", "puuid"}.intersection(catalogue),
           "Лишние данные в каталоге")
+    items = catalogue.get("items")
+    check(isinstance(items, dict) and items and all(
+        isinstance(item, dict) and isinstance(item.get("maps"), dict)
+        and item["maps"].get("11") is True for item in items.values()),
+        "В поставке есть предметы без подтверждённой доступности в Ущелье")
+    result["itemsMap11"] = len(items)
     return result
 
 

@@ -321,6 +321,40 @@ class PanelTests(unittest.TestCase):
         self.assertEqual(w.live_feed.build["items"], saved["items"])
         w.companion.export.assert_not_called()
 
+    def check_partial_manual_import(self, partial, action, label, pending):
+        self.show_riot_draft(locked=True)
+        w = self.window
+        w.security_mode.setCurrentIndex(w.security_mode.findData("full"))
+        for part in ("runes", "items"):
+            self.call("set", control="import_auto_" + part, value=True)
+        self.companion.special_builds = {"personal": dict(self.build, title="Моя сборка", **partial)}
+        w.snapshot["buildOptions"] = self.companion.visible_builds()
+        w.paint_snapshot()
+        self.call("select", control="other_build", value="personal")
+        self.assertEqual(w.import_button.text(), label)
+        self.call("click", control="import_build")
+        result = w.export_job.result(timeout=2)
+        self.assertEqual(list(result["compatibility"]["parts"]), [action])
+        self.assertEqual(self.call("read", model="autoImport")["data"]["handled"], [action])
+        getattr(self.client, "set_" + action).assert_called_once()
+        getattr(self.client, "set_" + pending).assert_not_called()
+        self.companion.build = {"pick": self.build}
+        with patch.object(w.executor, "submit", return_value=Future()):
+            w.poll()
+        w.snapshot["buildOptions"] = self.companion.visible_builds()
+        w.paint_snapshot()
+        self.call("click", control="choose_popular")
+        self.assertEqual(w.auto_import.ready(10), ())
+        self.assertEqual(w.auto_import.ready(12), (pending,))
+
+    def test_personal_no_shards_keeps_runes_available_for_later_auto_import(self):
+        self.check_partial_manual_import(dict(canImportRunes=False, shards=[]), "items",
+                                         "Импортировать предметы", "runes")
+
+    def test_personal_invalid_items_keep_items_available_for_later_auto_import(self):
+        self.check_partial_manual_import(dict(sets=[("Сборка", [("Основа", [999999])])]), "runes",
+                                         "Импортировать руны", "items")
+
     def test_specialist_selection_survives_arrival_of_popular_build(self):
         self.show_riot_draft(locked=True)
         w = self.window

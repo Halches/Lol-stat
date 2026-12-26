@@ -156,7 +156,9 @@ class CoachPage(QWidget):
         for key, entry in self.controls.items():
             api.add("coach_" + key, *entry)
 
-    def populate(self, profile, account):
+    def populate(self, profile, account, *, current_account=None):
+        self.generation = self.window.snapshot.get("flowGeneration")
+        self.current_account = current_account
         rows = [r for r in profile.get("matches", []) if eligible(r)]
         previous = self.matches.currentData() if self.account == account else None
         if self.account != account or [r["id"] for r in rows] != [r["id"] for r in self.rows]:
@@ -293,6 +295,13 @@ class CoachPage(QWidget):
     def goal_key(self):
         return "coach/goal/" + str(self.account)
 
+    def bound(self):
+        return bool(self.account and self.generation == self.window.snapshot.get("flowGeneration")
+                    and (self.current_account is None or self.current_account() == self.account))
+
+    def can_edit_goal(self):
+        return self.window.is_home() and self.bound()
+
     def goal_data(self):
         if not self.account:
             return "{}"
@@ -301,17 +310,24 @@ class CoachPage(QWidget):
         return self.window.settings.value(self.goal_key(), "{}", type=str)
 
     def save_goal(self, goal):
+        if not self.can_edit_goal():
+            return
         if not self.window.privacy.days:
             self.session_goals[self.goal_key()] = json.dumps(goal)
         else:
             self.window.settings.setValue(self.goal_key(), json.dumps(goal))
 
     def start_goal(self):
-        row = self.rows[self.matches.currentIndex()]
+        index = self.matches.currentIndex()
+        if not self.can_edit_goal() or not self.start.isEnabled() or not 0 <= index < len(self.rows):
+            return
+        row = self.rows[index]
         self.save_goal(dict(goal=self.goal.currentData(), group=group(row), since=int(time.time()*1000), games={}))
         self.refresh_goal(row)
 
     def stop_goal(self):
+        if not self.can_edit_goal() or not self.stop.isEnabled():
+            return
         if self.window.privacy.days:
             self.window.settings.remove(self.goal_key())
         else:
@@ -345,8 +361,9 @@ class CoachPage(QWidget):
             if json.dumps(goal) != raw:
                 self.save_goal(goal)
         self.model["goal"] = goal
-        self.stop.setEnabled(bool(goal))
-        self.start.setEnabled(bool(self.account and row and group(row)[1] and (not goal or len(goal["games"]) == 5)))
+        editable = self.can_edit_goal()
+        self.stop.setEnabled(bool(editable and goal))
+        self.start.setEnabled(bool(editable and row and group(row)[1] and (not goal or len(goal["games"]) == 5)))
         self.start.setToolTip("Чтобы сменить цель, отмените текущую серию. Нужна известная позиция и профиль.")
         self.goal.setEnabled(self.start.isEnabled())
         if goal:

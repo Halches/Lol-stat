@@ -154,7 +154,11 @@ def parse_tiers(page, mode, catalog):
         if not key or not all(type(row.get(k, 0)) in (int, float) and 0 <= row.get(k, 0) <= 100
                               for k in ("winrate", "pickrate")):
             continue
-        rows[key] = dict(row, champion=key, name=catalog["names"].get(key, key))
+        lane = row.get("lane")
+        if lane is not None and not isinstance(lane, str):
+            continue
+        # Список уже отсортирован по оценке. Для дублей одной роли оставляем лучшую.
+        rows.setdefault((key, lane), dict(row, champion=key, name=catalog["names"].get(key, key)))
     if not rows:
         raise ValueError("Нет данных для чемпионов")
     return stamp, list(rows.values())

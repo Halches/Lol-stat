@@ -15,7 +15,7 @@ from unittest.mock import Mock, patch
 from desktop import worker
 from desktop.voice_audio import ClipPlayer, VoicePack
 from desktop.voice_catalog import MATCH_PHRASES, PHRASES, TOPICS, VOICES, setting_key
-from desktop.voice_rules import Catalog, VoiceRules, game_snapshot
+from desktop.voice_rules import VoiceRules, game_snapshot
 
 
 CATALOG = {"names": {"Sett": "Сетт", "Darius": "Дариус", "LeeSin": "Ли Син"}, "ids": {},
@@ -164,11 +164,11 @@ class RulesTests(unittest.TestCase):
 
     def test_all_objective_recordings_match_their_event_and_clock(self):
         on = selected("objectives")
-        for key, time in (("dragon", 300), ("grubs", 480), ("herald", 900), ("baron", 1200), ("elder", 1990)):
+        for key, spawn_time in (("dragon", 300), ("grubs", 480), ("herald", 900), ("baron", 1200), ("elder", 1990)):
             with self.subTest(objective=key):
                 rules = VoiceRules(CATALOG)
                 for lead in (60, 30):
-                    raw = snapshot(time - lead)
+                    raw = snapshot(spawn_time - lead)
                     if key == "elder":
                         raw["events"]["Events"] = [
                             dict(EventName="DragonKill", EventTime=1630, DragonType="Elder")]

@@ -24,10 +24,18 @@ _RESTRICTED_SPELLS = {11: "classic", 12: "classic", 13: "aram", 32: "aram"}
 
 
 def manual_import_parts(build, spells_only):
-    """Кнопка на резервной странице Riot отвечает только за руны."""
+    """Части одного ручного действия. Скрытые наборы повторно проверяет экспорт."""
+    if not build:
+        return ()
+    checked = (build.get("compatibility") or {}).get("parts", {})
     if spells_only:
-        return ("spells",)
-    return ("runes",) if (build or {}).get("riotFallback") else ("runes", "items")
+        return ("spells",) if checked.get("spells", {}).get("ok", True) else ()
+    available = []
+    if build.get("canImportRunes", True) and checked.get("runes", {}).get("ok", True):
+        available.append("runes")
+    if not build.get("riotFallback") and build.get("canImportItems", True) and checked.get("items", {}).get("ok", True):
+        available.append("items")
+    return tuple(available)
 
 
 def normalize_patch(value):
