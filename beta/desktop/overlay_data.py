@@ -138,6 +138,6 @@ def tier_stats(raw, patch, champion_id, role, tier):
 
 def fetch_tier(patch, champion, champion_id, role, tier):
     from .worker import get_json
-    url = core.lola_api("build-full", champion, role, "euw").replace("patch=30", "patch=" + patch)
+    url = core.lola_api("build-full", champion, role, "euw", patch=patch)
     url = url.replace("tier=emerald_plus", "tier=" + tier.lower())
     return tier_stats(get_json(url), patch, champion_id, role, tier)

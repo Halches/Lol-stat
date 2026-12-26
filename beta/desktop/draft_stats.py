@@ -10,11 +10,12 @@ from desktop.task_queue import QueueExecutor
 
 LANE_ROLES = {lane: role for role, lane in core.LOLA_LANE.items()}
 DAMAGE_TYPES = ("physical", "magic", "true")
+TEAM_COLUMNS = ["id", "wr", "d1", "d2", "pr", "n"]
 SUGGESTION_LIMIT = 5
 SOURCE_ERRORS = (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError)
 
 
-def fetch_champion_statistics(catalog, side, champion, cid, role, fetch_build, fetch_json):
+def fetch_damage(catalog, champion, cid, role, fetch_build):
     raw = fetch_build(catalog, champion, role, cid)
     if raw is None:
         return None
@@ -24,40 +25,55 @@ def fetch_champion_statistics(catalog, side, champion, cid, role, fetch_build, f
     values = [damage.get(kind) for kind in DAMAGE_TYPES]
     if not all(type(v) in (float, int) and isfinite(v) and v >= 0 for v in values) or not any(values):
         values = []
-    result = {"damage": values, "games": header.get("n"), "role": lane, "suggestions": None}
-    if not lane:
-        return result
-    endpoint = "counter" if side == "enemies" else "build-team"
+    if not lane or (role and role != lane):
+        return None
+    return {"damage": values, "games": header.get("n"), "role": lane}
+
+
+def fetch_suggestions(catalog, side, champion, cid, role, fetch_json):
+    """Компактные ответы доступны и при обрыве полной сборки."""
     version = ".".join(catalog["patch"].split(".")[:2])
-    url = core.lola_api(endpoint, champion, lane, "euw").replace("patch=30", "patch=" + version)
-    if side == "enemies":
-        url += "&vslane=" + core.LOLA_LANE[lane]
-    try:
+    data = SimpleNamespace(ids=catalog["ids"])
+
+    def request(endpoint, lane):
+        url = core.lola_api(endpoint, champion, lane, "euw", patch=version)
+        if endpoint == "counter":
+            url += "&vslane=" + core.LOLA_LANE.get(lane, "all")
         response = fetch_json(url)
         if (response.get("response") or {}).get("valid") is not True:
-            return result
-        expected = core.LOLA_LANE[lane]
+            return None
         for context in (response.get("stats"), response.get("header")):
             if context is not None and (not isinstance(context, dict)
                     or ("cid" in context and str(context["cid"]) != str(cid))
-                    or ("lane" in context and context["lane"] != expected)
+                    or ("lane" in context and lane and context["lane"] != core.LOLA_LANE[lane])
+                    or ("queue" in context and context["queue"] != 420)
                     or ("patch" in context and context["patch"] != version)):
-                return result
-        data = SimpleNamespace(ids=catalog["ids"])
-        if side == "enemies":
-            context = response.get("stats") or {}
-            if (str(context.get("cid")), context.get("lane"), context.get("vsLane")) != (str(cid), expected, expected):
-                return result
-            pairs = ((lane, opponent, 100 - rate, -edge, games) for opponent, (rate, edge, games)
-                     in core.lola_counters(response, data).items())
-        else:
-            pairs = ((other_role, partner, rate, edge, games) for (other_role, partner), (rate, edge, games)
-                     in core.lola_team(response, data).items())
-        result["suggestions"] = sorted((item for item in pairs if item[3] > 0),
-                                       key=lambda item: (item[3], item[4]), reverse=True)
-    except SOURCE_ERRORS:
-        pass
-    return result
+                return None
+        return response
+
+    # При скрытой позиции counter возвращает подтверждённую типичную линию.
+    if side == "enemies" or role is None:
+        response = request("counter", role)
+        stats = (response or {}).get("stats") or {}
+        expected = core.LOLA_LANE[role] if role else stats.get("defaultLane")
+        if (expected not in LANE_ROLES or str(stats.get("cid")) != str(cid)
+                or stats.get("lane") != expected or stats.get("vsLane") != expected):
+            return None
+        role = LANE_ROLES[expected]
+    if side == "enemies":
+        if not isinstance(response.get("counters"), list):
+            return None
+        pairs = ((role, opponent, 100 - rate, -edge, games) for opponent, (rate, edge, games)
+                 in core.lola_counters(response, data).items())
+    else:
+        response = request("build-team", role)
+        if (not response or not isinstance(response.get("team"), dict)
+                or response.get("team_h", TEAM_COLUMNS) != TEAM_COLUMNS):
+            return None
+        pairs = ((other_role, partner, rate, edge, games) for (other_role, partner), (rate, edge, games)
+                 in core.lola_team(response, data).items())
+    rows = sorted((item for item in pairs if item[3] > 0), key=lambda item: (item[3], item[4]), reverse=True)
+    return {"role": role, "suggestions": rows}
 
 
 def available_suggestions(rows, names, unavailable, own_role=None):
@@ -98,25 +114,41 @@ class DraftStats:
                     result = job.result()
                 except SOURCE_ERRORS:
                     result = None
-                lifetime = 1800 if result and result["suggestions"] is not None else 30
+                lifetime = 1800 if result else 30
                 self.cache[key] = now + lifetime, result
                 self.cache.move_to_end(key)
-                if len(self.cache) > 144:
+                if len(self.cache) > 288:
                     self.cache.popitem(last=False)
-            elif key not in cards and job.cancel():
+            elif key[1] not in cards and job.cancel():
                 del self.jobs[key]
+
+        # Резервируем место для новых пиков, даже если две большие загрузки зависли.
+        for kind in ("options", "damage"):
+            for key in cards:
+                job_key = kind, key
+                if len(self.jobs) >= 4 or (kind == "damage" and sum(k[0] == "damage" for k in self.jobs) >= 2):
+                    break
+                if job_key in self.jobs or now < self.cache.get(job_key, (0, None))[0]:
+                    continue
+                _, side, champion, role = key
+                if kind == "options":
+                    job = self.executor.submit(fetch_suggestions, catalog, side, champion, ids[champion],
+                                               role, self.fetch_json)
+                else:
+                    job = self.executor.submit(fetch_damage, catalog, champion, ids[champion], role, self.fetch_build)
+                self.jobs[job_key] = job
 
         for key, card in cards.items():
             _, side, champion, role = key
-            expires, data = self.cache.get(key, (0, None))
-            if now >= expires and key not in self.jobs and len(self.jobs) < 4:
-                self.jobs[key] = self.executor.submit(fetch_champion_statistics, catalog, side, champion,
-                                                      ids[champion], role, self.fetch_build, self.fetch_json)
-            if not data:
-                card["insights"] = {"status": "loading" if now >= expires else "unavailable"}
-                continue
-            partner_role = own_role if side == "allies" and own_role != data["role"] else None
-            choices = available_suggestions(data["suggestions"] or [], catalog["names"], unavailable | {champion}, partner_role)
-            card["insights"] = {"status": "ready" if data["suggestions"] is not None else "unavailable",
-                                "damage": data["damage"], "games": data["games"], "role": data["role"],
+            expires, options = self.cache.get(("options", key), (0, None))
+            _, details = self.cache.get(("damage", key), (0, None))
+            role = (options or details or {}).get("role", role)
+            if not details or details["role"] != role:
+                details = {}
+            partner_role = own_role if side == "allies" and own_role != role else None
+            choices = available_suggestions(options["suggestions"] if options else [], catalog["names"],
+                                            unavailable | {champion}, partner_role)
+            status = "ready" if options else "loading" if now >= expires else "unavailable"
+            card["insights"] = {"status": status, "damage": details.get("damage", []),
+                                "games": details.get("games"), "role": role,
                                 "suggestions": choices, "partnerRole": partner_role}

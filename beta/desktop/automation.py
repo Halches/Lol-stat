@@ -351,7 +351,11 @@ class AutomationServer(QObject):
             from desktop.task_queue import shared_queue_state
             return shared_queue_state()
         if name == 'recommendations':
-            return self.window.companion.recommendation_state()
+            status = self.window.companion.recommendation_state()
+            shown = getattr(self.window, "shown_build", None)
+            if status.get("active") and shown and not shown.get("riotFallback"):
+                return dict(status, active=False)
+            return status
         if name == "updates":
             page = self.window.updates_page
             return {"installed": page.version, "status": page.status.text(),

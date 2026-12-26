@@ -1,5 +1,6 @@
 """Ограничения для чтения ответов и файлов. Для LCU используется отдельный транспорт."""
 import json
+import zlib
 from http.client import HTTPException
 from math import isfinite
 from urllib.error import HTTPError
@@ -15,6 +16,10 @@ CATALOG_BYTES = 8_000_000
 IMAGE_BYTES = 4_000_000
 
 
+class IncompleteResponse(ValueError):
+    """Источник прервал передачу до конца ответа."""
+
+
 def read_limited(stream, limit):
     """Учитываем также ответы без Content-Length и превышение ровно на один байт."""
     length = getattr(stream, "length", None)
@@ -27,7 +32,27 @@ def read_limited(stream, limit):
     if len(data) > limit:
         raise ValueError("Превышен допустимый размер данных")
     if isinstance(length, int) and length != len(data):
-        raise ValueError("Неполный ответ источника данных")
+        raise IncompleteResponse("Неполный ответ источника данных")
+    return data
+
+
+def read_encoded(stream, limit):
+    """Ограничиваем и объём передачи, и распакованный ответ."""
+    encoding = getattr(stream, "headers", {}).get("Content-Encoding", "identity").strip().lower()
+    if encoding == "identity":
+        return read_limited(stream, limit)
+    if encoding != "gzip":
+        raise ValueError("Неизвестное сжатие ответа")
+    body = read_limited(stream, limit)
+    decoder = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        data = decoder.decompress(body, limit + 1)
+    except zlib.error as error:
+        raise ValueError("Повреждённый ответ gzip") from error
+    if len(data) > limit or decoder.unused_data:
+        raise ValueError("Слишком большой ответ gzip или лишние данные")
+    if not decoder.eof:
+        raise IncompleteResponse("Неполный ответ gzip")
     return data
 
 
