@@ -1497,8 +1497,10 @@ class Window(QWidget):
             job, self.export_job = self.export_job, None
             try:
                 report = job.result()
-                if report.get("itemsSaved") and self.pending_build:
-                    self.applied_build = self.pending_build
+                if self.pending_build:
+                    self.auto_import.finish_items(report)
+                    if report.get("itemsSaved"):
+                        self.applied_build = self.pending_build
                 self.auto_import.last = report["results"]
                 message = " · ".join(self.auto_import.last)
             except SOURCE_ERRORS:

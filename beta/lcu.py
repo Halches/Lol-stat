@@ -46,6 +46,22 @@ def _command_credentials(output):
     return next(iter(pairs), None)
 
 
+def _client_directory(output, credentials):
+    """Путь только из строки того процесса, которым подтверждён сеанс LCU."""
+    roots = set()
+    for line in output.splitlines():
+        if _command_credentials(line) != credentials:
+            continue
+        match = re.match(r'^\s*"?([^"]+?[/\\]LeagueClientUx\.exe)"?(?=\s|$)', line, re.I)
+        if not match:
+            return None
+        root = Path(match[1]).parent
+        if not root.is_absolute() or '..' in root.parts or root.drive.startswith('\\\\'):
+            return None
+        roots.add(root)
+    return next(iter(roots)) if len(roots) == 1 else None
+
+
 def _lock_credentials(path):
     with path.open("rb") as stream:
         fields = read_limited(stream, 2048).decode("ascii").rstrip("\r\n").split(":")
@@ -111,12 +127,12 @@ NOWIN = 0x08000000  # CREATE_NO_WINDOW: не мигать консолью
 
 class LCU:
     def __init__(self):
-        self.port = self.token = None
+        self.port = self.token = self.install_dir = None
         self.last_error = ''
 
     def find(self):
         """Порт и пароль клиента: из командной строки LeagueClientUx, иначе из lockfile."""
-        self.port = self.token = None
+        self.port = self.token = self.install_dir = None
         if os.name == 'nt':
             try:
                 shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
@@ -126,20 +142,23 @@ class LCU:
                                      creationflags=NOWIN).stdout
                 if credentials := _command_credentials(out):
                     self.port, self.token = credentials
+                    self.install_dir = _client_directory(out, credentials)
                     return True
             except ValueError:
                 return False
             except (OSError, subprocess.SubprocessError, KeyError):
                 pass
-        pairs = set()
+        pairs = {}
         for d in (r'C:\Riot Games\League of Legends', r'D:\Riot Games\League of Legends', os.path.expanduser('~/Riot Games/League of Legends')):
             try:
                 if credentials := _lock_credentials(Path(d) / "lockfile"):
-                    pairs.add(credentials)
+                    pairs.setdefault(credentials, set()).add(Path(d))
             except (OSError, ValueError):
                 pass
         if len(pairs) == 1:
-            self.port, self.token = pairs.pop()
+            (self.port, self.token), directories = pairs.popitem()
+            if len(directories) == 1:
+                self.install_dir = directories.pop()
             return True
         return False
 
@@ -164,12 +183,12 @@ class LCU:
             if e.code == 401 and current():
                 # После перезапуска клиента порт иногда сохраняется, а авторизация меняется.
                 # Повторно ищем клиент только при следующем обращении. Запись не повторяем.
-                self.port = self.token = None
+                self.port = self.token = self.install_dir = None
             if e.code == 404 and method == 'GET': return None
             raise
         except Exception as e:
             if current():
-                self.port = self.token = None   # клиент перезапустили: найдём заново
+                self.port = self.token = self.install_dir = None   # клиент перезапустили: найдём заново
             self.last_error = f'Не подтверждено подключение к клиенту ({type(e).__name__})'
             if method != 'GET':
                 raise
@@ -494,7 +513,7 @@ class LCU:
                 seen.append(content)
             yield page
 
-    def set_items(self, summoner_id, champ_id, title, blocks, map_id=11, *, draft_session=None):
+    def set_items(self, summoner_id, champ_id, title, blocks, map_id=11, *, draft_session=None, on_saved=None):
         """Наборы предметов в магазине для чемпиона. blocks: [(название, [id предметов])]; несколько наборов — title=[(название, blocks)]."""
         if not summoner_id:
             s = self.call('/lol-summoner/v1/current-summoner') or {}
@@ -545,7 +564,7 @@ class LCU:
             return False
 
         # Существующие слоты сохраняют позицию и поля клиента. Новые добавляем
-        # в конец без указания приоритета. Сортировкой занимается только LoL.
+        # в конец без указания приоритета. Приоритет магазина задаётся отдельно.
         replacements = {page['uid']: page for page in imported}
         unique = list(self._unique_item_sets(pages))
         personal_pages = [page for page in unique if page.get('uid') not in slot_ids]
@@ -566,6 +585,8 @@ class LCU:
                 self.last_error = 'драфт изменился во время импорта'
                 return False
             if pages == updated:
+                if on_saved:
+                    on_saved(summoner_id, imported[0])
                 return True
             # PUT заменяет всю коллекцию. Проверяем и ревизию, и сами страницы
             # после запросов подтверждения драфта, непосредственно перед записью.
@@ -608,4 +629,6 @@ class LCU:
                 self.last_error = 'клиент не подтвердил сохранение личных наборов'
                 return False
             remaining.remove(match)
+        if on_saved:
+            on_saved(summoner_id, imported[0])
         return True
