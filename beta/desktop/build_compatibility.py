@@ -23,6 +23,13 @@ _SPELL_MODE_PATCH = (16, 23)
 _RESTRICTED_SPELLS = {11: "classic", 12: "classic", 13: "aram", 32: "aram"}
 
 
+def manual_import_parts(build, spells_only):
+    """Кнопка на резервной странице Riot отвечает только за руны."""
+    if spells_only:
+        return ("spells",)
+    return ("runes",) if (build or {}).get("riotFallback") else ("runes", "items")
+
+
 def normalize_patch(value):
     """Сопоставляет патч игры и публичные обозначения сезона 2026."""
     match = _PATCH.fullmatch(value.strip()) if isinstance(value, str) else None
@@ -79,7 +86,9 @@ def _check_context(build, champion, role, map_id, errors, warnings):
             modes.append(_QUEUE_MODES.get(_numeric_id(queue)))
     if expected_mode and any(mode and mode != expected_mode for mode in modes):
         errors.append("Режим сборки не совпадает с режимом драфта.")
-    if not expected_mode or not modes or None in modes:
+    if expected_mode and not modes and build.get("riotFallback"):
+        warnings.append("Riot не указал режим для этой страницы рун.")
+    elif not expected_mode or not modes or None in modes:
         warnings.append("Режим сборки или драфта не подтверждён.")
     return expected_mode
 

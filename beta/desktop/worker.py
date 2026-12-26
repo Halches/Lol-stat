@@ -4,6 +4,7 @@ import ctypes
 import json
 import os
 import re
+import ssl
 import sys
 import time
 from collections import OrderedDict
@@ -11,8 +12,10 @@ from concurrent.futures import CancelledError
 from copy import copy
 from ctypes import wintypes
 from hashlib import sha256
+from http.client import IncompleteRead, RemoteDisconnected
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.error import URLError
 from urllib.request import Request
 
 if not getattr(sys, "frozen", False):
@@ -22,25 +25,27 @@ if not getattr(sys, "frozen", False):
 import core
 import lcu
 import rune_catalog
-from response_limits import CATALOG_BYTES, parse_json, read_limited, urlopen
+from response_limits import CATALOG_BYTES, IncompleteResponse, parse_json, read_encoded, read_limited, urlopen
 from match_history import journal_profile
 from desktop.task_queue import QueueExecutor
 from desktop.game_capture import GAME_EXECUTABLE, foreground_game
 from desktop.coach_data import comparison_points, eligible, load_review, matchup
 from desktop.rune_guard import account_id
-from desktop.build_compatibility import check_build, normalize_patch
+from desktop.build_compatibility import check_build, manual_import_parts, normalize_patch
 from desktop.riot_recommendations import from_pages
 
 if __package__:
     from .draft_analysis import DraftProfiles, team_capabilities
     from .draft_stats import DraftStats, SUGGESTION_LIMIT as SUGGESTION_LIMIT
-    from .extra_builds import SOURCE_ERRORS, lane_opponent, load_specials, situational_items, special_options, uncommon_build
+    from .extra_builds import (SOURCE_ERRORS, lane_opponent, load_match_builds, situational_items,
+                               special_options, specialist_builds, uncommon_build)
     from .home_data import PAGE_SIZE, RankHistory, read_home
     from .profile_memory import ProfileMemory
 else:
     from draft_analysis import DraftProfiles, team_capabilities
     from draft_stats import DraftStats, SUGGESTION_LIMIT as SUGGESTION_LIMIT
-    from extra_builds import SOURCE_ERRORS, lane_opponent, load_specials, situational_items, special_options, uncommon_build
+    from extra_builds import (SOURCE_ERRORS, lane_opponent, load_match_builds, situational_items,
+                              special_options, specialist_builds, uncommon_build)
     from home_data import PAGE_SIZE, RankHistory, read_home
     from profile_memory import ProfileMemory
 
@@ -56,9 +61,25 @@ FLOW_DISCONNECT_GRACE = 30
 ROLES = {"TOP": "Верх", "JUNGLE": "Лес", "MIDDLE": "Центр", "BOTTOM": "Низ", "UTILITY": "Поддержка"}
 
 
+def transient_download_error(error):
+    reason = error.reason if isinstance(error, URLError) else error.__cause__ or error
+    return isinstance(reason, (TimeoutError, ConnectionError, ssl.SSLEOFError, IncompleteRead,
+                               RemoteDisconnected, IncompleteResponse))
+
+
 def get_json(url):
-    with urlopen(Request(url, headers={"User-Agent": "LoL Helper Beta"}), timeout=6) as response:
-        data = parse_json(read_limited(response, CATALOG_BYTES))
+    request = Request(url, headers={"User-Agent": "LoL Helper Beta"})
+    lola = request.host == "a1.lolalytics.com"
+    if lola:
+        request.add_header("Accept-Encoding", "gzip")
+    for attempt in range(2):
+        try:
+            with urlopen(request, timeout=3 if lola else 6) as response:
+                data = parse_json(read_encoded(response, CATALOG_BYTES))
+            break
+        except (OSError, IncompleteResponse) as error:
+            if not lola or attempt or not transient_download_error(error):
+                raise
     if not isinstance(data, (dict, list)):
         raise ValueError("Отсутствуют данные источника")
     return data
@@ -106,19 +127,34 @@ def catalog_with_spell_modes(catalog):
     return dict(catalog, spell_modes=spell_modes)
 
 
-def read_build_response(catalog, champion, role, cid):
+def read_build_response(catalog, champion, role, cid, *, tier="emerald_plus"):
     version = ".".join(catalog["patch"].split(".")[:2])
-    url = core.lola_api("build-full", champion, role, "euw").replace("patch=30", "patch=" + version)
-    if role is None:
-        url = url.replace("&lane=top", "&lane=all")
+    url = core.lola_api("build-full", champion, role, "euw", patch=version, tier=tier)
     raw = get_json(url)
-    header = raw.get("header") or {}
+    if not isinstance(raw, dict) or not isinstance(raw.get("header"), dict) or not isinstance(raw.get("response"), dict):
+        return None
+    header = raw["header"]
     lane = core.LOLA_LANE[role] if role is not None else header.get("defaultLane")
-    if ((raw.get("response") or {}).get("valid") is not True
+    if (raw["response"].get("valid") is not True
             or str(header.get("cid")) != str(cid) or header.get("patch") != version
-            or not lane or header.get("lane") != lane or header.get("queue") != 420):
+            or lane not in core.LOLA_LANE.values() or header.get("lane") != lane or header.get("queue") != 420):
         return None
     return raw
+
+
+def load_specialists(catalog, champion, role, cid):
+    raw = read_build_response(catalog, champion, role, cid, tier="1trick")
+    return specialist_builds(catalog, champion, role, raw)
+
+
+def load_specials(catalog, champion, role, cid, client):
+    """Для ручного поиска возвращаем все доступные источники одним ответом."""
+    try:
+        specialists = load_specialists(catalog, champion, role, cid)
+    except SOURCE_ERRORS:
+        specialists = {}
+    tournaments, personal = load_match_builds(catalog, champion, role, cid, client)
+    return tournaments, personal, specialists
 
 
 def load_build(catalog, champion, role, cid):
@@ -300,13 +336,14 @@ class Companion:
         self.build_patch = None
         self.draft_flow_binding = None
         self.build_locked = False
-        self.special_job = None
+        self.special_jobs = {}
         self.special_cache = OrderedDict()
         self.special_builds = {}
         self.role_draft_id = None
         self.draft_seen = 0
         self.role_overrides = {}
         self.retry_at = 0
+        self.build_interrupted = False
         self.next_discovery = 0
         self.last_read = 0
         self.game = None
@@ -653,35 +690,56 @@ class Companion:
                                   parts=('runes', 'spells'), game_patch=game_patch)
             available = [part for part, result in checked['parts'].items() if result['ok']]
         return {'state': state, 'active': bool(not self.build and builds), 'source': 'Riot',
+                'buildsLoading': self.builds_loading,
+                'itemOptions': [name for name, option in self.available_builds().items() if option.get('items')],
                 'availableParts': available, 'gamePatch': game_patch}
+
+    def special_source(self, kind, context, now, fetch, loader, *args):
+        """Задержка одного источника не должна скрывать уже полученные варианты."""
+        key = (kind, *context)
+        pending = self.special_jobs.get(kind)
+        if pending and pending[0] != key:
+            self.special_jobs.pop(kind)[1].cancel()
+            pending = None
+        expires, cached = self.special_cache.get(key, (0, None))
+        if pending and pending[1].done():
+            self.special_jobs.pop(kind)
+            try:
+                result = pending[1].result()
+            except (CancelledError, *SOURCE_ERRORS):
+                result = None
+            if kind == "matches":
+                tournaments, personal = result or ([], None)
+                previous = cached[0] if cached else []
+                cached = (tournaments or previous, personal)
+                available = bool(tournaments or personal)
+            else:
+                cached = result or cached
+                available = bool(result)
+            expires = now + (300 if available else 45)
+            self.special_cache[key] = expires, cached
+            self.special_cache.move_to_end(key)
+            if len(self.special_cache) > 40:
+                self.special_cache.popitem(last=False)
+        if fetch and now >= expires and kind not in self.special_jobs:
+            priority = 10 if kind == "specialists" and self.build_locked else 50
+            self.special_jobs[kind] = key, self.special_executor.submit_priority(priority, loader, *args)
+        return cached
 
     def update_special_builds(self, key, roster, now, *, fetch=True):
         champion, role, cid, _ = key
-        source_key = self.catalog["patch"], champion, role, self.lcu.port, self.lcu.token
-        if self.special_job and self.special_job[1].done():
-            finished_key, job = self.special_job
-            self.special_job = None
-            try:
-                tournaments, personal, specialists = job.result()
-            except SOURCE_ERRORS:
-                tournaments, personal, specialists = [], None, {}
-            _, previous_tournaments, _, previous_specialists = self.special_cache.get(finished_key, (0, [], None, {}))
-            self.special_cache[finished_key] = (
-                now + (300 if tournaments or personal or specialists else 45),
-                tournaments or previous_tournaments, personal, specialists or previous_specialists,
-            )
-            self.special_cache.move_to_end(finished_key)
-            if len(self.special_cache) > 20:
-                self.special_cache.popitem(last=False)
-        expires, tournaments, personal, specialists = self.special_cache.get(source_key, (0, [], None, {}))
-        if fetch and self.special_job and self.special_job[0] != source_key:
-            self.special_job[1].cancel()
-            self.special_job = None
-        if fetch and now >= expires and self.special_job is None:
-            self.special_job = source_key, self.special_executor.submit(
-                load_specials, self.catalog, champion, role, cid, copy(self.lcu)
-            )
-        self.special_builds = {**specialists, **special_options(tournaments, personal, lane_opponent(roster, role), self.catalog["names"])}
+        context = self.catalog["patch"], champion, role, cid
+        specialists = self.special_source("specialists", context, now, fetch, load_specialists,
+                                          self.catalog, champion, role, cid)
+        private = (*context, self.lcu.port, self.lcu.token)
+        tournaments, personal = self.special_source("matches", private, now, fetch, load_match_builds,
+                                                    self.catalog, champion, role, cid, copy(self.lcu)) or ([], None)
+        matches = special_options(tournaments, personal, lane_opponent(roster, role), self.catalog["names"])
+        self.special_builds = {**(specialists or {}), **matches}
+
+    @property
+    def builds_loading(self):
+        return bool(self.build_job or self.special_jobs)
 
     def clear_build(self):
         if self.build_job:
@@ -689,6 +747,10 @@ class Companion:
             self.build_job = None
         self.build = self.build_key = self.build_roster = self.build_patch = None
         self.build_locked = False
+        self.build_interrupted = False
+        for _, job in self.special_jobs.values():
+            job.cancel()
+        self.special_jobs.clear()
         self.special_builds = {}
         if self.riot_job:
             self.riot_job[1].cancel()
@@ -718,11 +780,13 @@ class Companion:
             key, job = self.build_job
             self.build_job = None
             if key == self.build_key:
-                self.retry_at = now + 30
+                self.build_interrupted = False
                 try:
                     self.build = job.result()
-                except (CancelledError, *SOURCE_ERRORS):
+                except (CancelledError, *SOURCE_ERRORS) as error:
                     self.build = None
+                    self.build_interrupted = transient_download_error(error)
+                self.retry_at = now + (3 if self.build_interrupted else 30)
 
     def apply_draft_roles(self, roster, draft_id, role_change):
         if draft_id != self.role_draft_id:
@@ -888,10 +952,13 @@ class Companion:
         self.build_roster = {"enemies": roster["enemies"], "comparisonPoints": roster.get("comparisonPoints", {})}
         self.finish_build(now)
         if locked and not self.build_locked:
+            if self.build_interrupted:
+                self.retry_at = 0
             if self.build_job and self.build_job[1].cancel():
                 self.build_job = None
-            if self.special_job and self.special_job[1].cancel():
-                self.special_job = None
+            for kind, (_, job) in list(self.special_jobs.items()):
+                if job.cancel():
+                    del self.special_jobs[kind]
         self.build_locked = locked
         if not self.build and not self.build_job and now >= self.retry_at:
             executor = self.locked_executor if locked else self.executor
@@ -901,7 +968,7 @@ class Companion:
         options = self.visible_builds()
         if options:
             phase = "draft"
-        elif self.build_job or self.special_job or self.riot_job:
+        elif self.builds_loading or self.riot_job:
             phase = "loading"
         else:
             phase = "no_build"
@@ -912,6 +979,7 @@ class Companion:
             except SOURCE_ERRORS:
                 protection = {"state": "unknown"}
         return {"phase": phase, "runeGuard": protection, "gamePatch": self.game_patch,
+                "buildsLoading": self.builds_loading,
                 "build": next(iter(options.values()), None), "buildOptions": options, "locked": locked,
                 "draftKey": list(key), "matchId": None, "draft": roster,
                 "situationalItems": situational_items(self.catalog, key[0], roster["enemies"])}
@@ -953,8 +1021,8 @@ class Companion:
                              game_patch=self.game_patch, revisions=True)
 
     def export(self, supplied, choice=None, spells_only=False, *, revision=None, selected_parts=None, restore=None):
-        parts = selected_parts if selected_parts is not None else (("spells",) if spells_only else ("runes", "items"))
-        if not parts or any(p not in ("runes", "spells", "items") for p in parts):
+        if selected_parts is not None and (
+                not selected_parts or any(p not in ("runes", "spells", "items") for p in selected_parts)):
             return {"results": ["Нет выбранных частей сборки."]}
         builds = self.available_builds()
         if not builds or not self.build_key or supplied != list(self.build_key):
@@ -964,6 +1032,7 @@ class Companion:
             return {"results": ["Выбранная сборка недоступна."]}
         if revision is not None and revision != build_revision(build):
             return {"results": ["Сборка обновилась. Проверьте новый вариант и нажмите импорт ещё раз."]}
+        parts = selected_parts or manual_import_parts(build, spells_only)
         current = self.query_session()
         if not current:
             return {"results": ["Клиент LoL временно недоступен."]}
@@ -1075,7 +1144,8 @@ class Companion:
                 except SOURCE_ERRORS:
                     if runes:
                         results.append("Не удалось сохранить копию рун.")
-                results.append("Руны применены" if runes else "Руны не применены")
+                message = "Руны применены" if runes else "Руны не применены"
+                results.append(message + " (Riot)" if build.get("riotFallback") else message)
         if "items" not in parts:
             return {"results": results, "compatibility": compatibility}
         if not compatibility['parts']['items']['ok']:

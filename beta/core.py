@@ -885,11 +885,11 @@ def parse_lola_avg(html):
         return None
 
 
-def lola_api(ep, champ, role, region='all'):
+def lola_api(ep, champ, role, region='all', *, patch='30', tier='emerald_plus'):
     """JSON lolalytics: ep='counter' — винрейт champ против каждого на линии, ep='build-team' — с каждым союзником,
     ep='build-full' — руны и предметы (популярные и с лучшим винрейтом)."""
-    return (f"https://a1.lolalytics.com/mega/?ep={ep}&v=1&patch=30&c={LOLA_FIX.get(champ, champ.lower())}"
-            f"&lane={LOLA_LANE.get(role, 'top')}&tier=emerald_plus&queue=ranked&region={region}")
+    return (f"https://a1.lolalytics.com/mega/?ep={ep}&v=1&patch={patch}&c={LOLA_FIX.get(champ, champ.lower())}"
+            f"&lane={LOLA_LANE.get(role, 'all')}&tier={tier}&queue=ranked&region={region}")
 
 
 def lola_counters(j, data, min_n=150):

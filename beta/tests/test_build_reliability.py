@@ -8,6 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
+from desktop import worker
 from desktop.build_compatibility import check_build
 from desktop.worker import DDRAGON, Companion, load_riot_build, public_catalog
 from lcu import LCU
@@ -276,6 +277,77 @@ class ReliabilityTests(unittest.TestCase):
         state = self.companion.recommendation_state()
         self.assertEqual(state['availableParts'], ['runes', 'spells'])
         self.assertEqual(state['gamePatch'], '16.23')
+
+    def test_locked_pick_recovers_after_hover_timeout_without_repeating_import(self):
+        app = self.companion
+        app.build = None
+        draft = self.client.champ_select.return_value
+        action = draft['actions'][0][0]
+        action['completed'] = False
+        app.riot_build = {'riot': dict(self.build, items=[], riotFallback=True)}
+        hover, locked = Future(), Future()
+        app.build_job = app.build_key, hover
+        hover.set_exception(TimeoutError())
+        with (patch.object(app.card_stats, 'apply'), patch.object(app.draft_profiles, 'apply'),
+              patch.object(app, 'update_special_builds'), patch.object(app, 'update_riot_build'),
+              patch.object(app.locked_executor, 'submit', return_value=locked) as submit):
+            self.assertTrue(app.read_draft(100, 15, None)['build']['riotFallback'])
+            action['completed'] = True
+            self.assertTrue(app.read_draft(101, 15, None)['buildsLoading'])
+            self.assertTrue(app.read_draft(102, 15, None)['build']['riotFallback'])
+            locked.set_result({'pick': self.build})
+            ready = app.read_draft(103, 15, None)
+            self.assertFalse(ready['buildsLoading'])
+            self.assertEqual(ready['build']['items'], self.build['items'])
+            self.assertEqual(app.recommendation_state()['itemOptions'], ['pick'])
+            submit.assert_called_once()
+        self.client.set_items.assert_not_called()
+        self.client.set_runes.assert_not_called()
+
+    def test_specialists_available_before_both_full_build_and_match_history(self):
+        app = self.companion
+        app.build = None
+        app.build_job = app.build_key, Future()
+        key = app.build_key
+        roster = {'enemies': []}
+        otp, matches = Future(), Future()
+        otp.set_result({'otp:1': dict(self.build, title='Мейнеры · 1')})
+        matches.set_running_or_notify_cancel()
+        with patch.object(app.special_executor, 'submit_priority', side_effect=[otp, matches]) as submit:
+            app.update_special_builds(key, roster, 100)
+            app.update_special_builds(key, roster, 101)
+            self.assertFalse(matches.done())
+            self.assertTrue(app.recommendation_state()['buildsLoading'])
+            self.assertEqual(app.recommendation_state()['itemOptions'], ['otp:1'])
+            self.assertTrue(app.visible_builds()['otp:1']['compatibility']['ok'])
+            self.assertEqual(submit.call_count, 2)
+            app.clear_build()
+            matches.set_result(([], dict(self.build, title='Моя сборка')))
+            self.assertFalse(app.recommendation_state()['buildsLoading'])
+            app.update_special_builds(('Viktor', 'TOP', 112, 16), roster, 102, fetch=False)
+            self.assertFalse(app.available_builds())
+
+    def test_specialist_feed_uses_checked_euw_lane_patch_and_player_group(self):
+        self.catalog['items'].update({'3020': {'n': 'Сапоги'}, '3100': {'n': 'Гроза личей'}})
+        header = dict(cid=112, patch='16.23', queue=420, lane='middle')
+        page = self.build['runes']
+        summary = {'runes': {'set': {'pri': page[:4], 'sec': page[4:], 'mod': self.build['shards']}},
+                   'sums': {'ids': [4, 12]}}
+        raw = {'response': {'valid': True}, 'header': header, 'summary': {'pick': summary},
+               'builtBootSet3': [['3100_3020_3157', 60, 10, 40]]}
+        args = self.catalog, 'Viktor', 'MIDDLE', 112
+        with patch.object(worker, 'get_json', return_value=raw) as get:
+            options = worker.load_specialists(*args)
+            self.assertEqual([item['id'] for item in options['otp:1']['items']], [3100, 3020, 3157])
+            self.assertIn('мейнеры', options['otp:1']['source'])
+            self.assertEqual(get.call_args.args[0], 'https://a1.lolalytics.com/mega/?ep=build-full&v=1&patch=16.23'
+                             '&c=viktor&lane=middle&tier=1trick&queue=ranked&region=euw')
+            for wrong in (dict(patch='16.22'), dict(cid=245), dict(lane='top'), dict(queue=450)):
+                with self.subTest(wrong=wrong):
+                    raw['header'] = dict(header, **wrong)
+                    self.assertEqual(worker.load_specialists(*args), {})
+            raw.update(header=header, response={'valid': False})
+            self.assertEqual(worker.load_specialists(*args), {})
 
     def test_known_game_version_without_riot_pages_blocks_visible_external_build(self):
         self.client.game_version.return_value = '16.22'

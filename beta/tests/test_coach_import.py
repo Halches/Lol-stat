@@ -240,6 +240,111 @@ class PanelTests(unittest.TestCase):
     setUp = ux.ConnectionUXTests.setUp
     call = ux.ConnectionUXTests.call
 
+    def show_riot_draft(self, *, locked):
+        # Настоящий обработчик импорта, клиент LoL заменён тестовым.
+        reliability.ReliabilityTests.setUp(self)
+        w = self.window
+        w.companion.export.side_effect = self.companion.export
+        key = self.companion.build_key
+        self.client.recommended_pages.return_value = [reliability.recommended_page()]
+        reserve, version = reliability.load_riot_build(self.catalog, self.client, *key[:3])
+        self.companion.remember_game_patch((self.client.port, self.client.token), version)
+        self.companion.build = None
+        self.companion.riot_build = reserve
+        w.snapshot = dict(phase="draft", locked=locked, queueId=420, draftKey=list(key),
+                          flowGeneration=1, gamePatch=version, draft={"gameId": key[3]},
+                          buildOptions=self.companion.visible_builds())
+        w.paint_snapshot()
+        self.call("click", control="draft_build_tab")
+        self.assertTrue(self.call("read", model="build")["data"]["riotFallback"])
+
+    def test_manual_riot_runes_leave_late_items_for_one_auto_import(self):
+        self.show_riot_draft(locked=False)
+        w = self.window
+        for part in ("runes", "items"):
+            self.call("set", control="import_auto_" + part, value=True)
+        blocked = w.automation.dispatch({"method": "click", "control": "import_build"})
+        self.assertEqual(blocked["error"]["code"], "control_disabled")
+        w.snapshot["locked"] = True
+        w.paint_snapshot()
+        w.security_mode.setCurrentIndex(w.security_mode.findData("control"))
+        denied = w.automation.dispatch({"method": "click", "control": "import_build", "allowHidden": True})
+        self.assertEqual(denied["error"]["code"], "permission_denied")
+        self.assertEqual(self.call("read", model="autoImport")["data"]["handled"], [])
+        w.companion.export.assert_not_called()
+
+        w.security_mode.setCurrentIndex(w.security_mode.findData("full"))
+        self.call("click", control="import_build")
+        w.export_job.result(timeout=2)
+        self.assertEqual(self.call("read", model="autoImport")["data"]["handled"], ["runes"])
+        self.client.set_items.assert_not_called()
+
+        self.companion.build = {"pick": self.build}
+        complete = dict(w.snapshot, buildOptions=self.companion.visible_builds())
+        with (patch.object(w.executor, "submit", side_effect=lambda *a, **kw: Future()),
+              patch("desktop.auto_import.monotonic", return_value=10) as now):
+            w.poll()
+            w.job.set_result(complete)
+            w.poll()
+            self.assertEqual(self.call("read", model="build")["data"]["items"], self.build["items"])
+            self.assertIsNone(w.export_job)
+            now.return_value = 12
+            w.job.set_result(complete)
+            w.poll()
+            w.export_job.result(timeout=2)
+            w.poll()
+            now.return_value = 15
+            w.job.set_result(complete)
+            w.poll()
+        self.assertIsNone(w.export_job)
+        self.assertEqual(self.call("read", model="autoImport")["data"]["handled"], ["items", "runes"])
+        self.assertEqual(w.companion.export.call_count, 2)
+        self.client.set_runes.assert_called_once()
+        self.client.set_items.assert_called_once()
+        self.client.set_spells.assert_not_called()
+
+    def test_late_game_build_replaces_riot_unless_items_already_imported(self):
+        self.show_riot_draft(locked=True)
+        w = self.window
+        w.snapshot.update(phase="game", draft=None)
+        w.paint_snapshot()
+        self.assertFalse(self.call("read", model="build")["data"]["items"])
+        self.companion.build = {"pick": self.build}
+        w.snapshot["buildOptions"] = self.companion.visible_builds()
+        w.paint_snapshot()
+        self.assertEqual(self.call("read", model="build")["data"]["items"], self.build["items"])
+        self.assertEqual(w.live_feed.build["items"], self.build["items"])
+        saved = dict(w.shown_build, revision="saved", items=[{"id": 3152, "name": "Ракетный ремень"}])
+        w.applied_build = (w.flow_generation, w.draft_key, saved)
+        w.paint_snapshot()
+        self.assertEqual(self.call("read", model="build")["data"]["items"], saved["items"])
+        self.assertEqual(w.live_feed.build["items"], saved["items"])
+        w.companion.export.assert_not_called()
+
+    def test_specialist_selection_survives_arrival_of_popular_build(self):
+        self.show_riot_draft(locked=True)
+        w = self.window
+        self.companion.special_builds = {"otp:1": dict(self.build, title="Мейнеры · 1", source="Мейнеры")}
+        w.companion.recommendation_state.side_effect = self.companion.recommendation_state
+        w.snapshot["buildOptions"] = self.companion.visible_builds()
+        w.paint_snapshot()
+        self.assertIn("Мейнеры", w.item_heading.text())
+        state = self.call("read", model="recommendations")["data"]
+        self.assertEqual(state["itemOptions"], ["otp:1"])
+        self.assertTrue(state["active"])
+        self.call("select", control="otp_build", value="otp:1")
+        self.assertFalse(self.call("read", model="recommendations")["data"]["active"])
+        selected = self.call("read", model="build")["data"]
+        self.assertEqual(selected["items"], self.build["items"])
+        self.companion.build = {"pick": self.build}
+        w.snapshot["buildOptions"] = self.companion.visible_builds()
+        w.paint_snapshot()
+        self.assertEqual(self.call("read", model="build")["data"], selected)
+        self.call("click", control="choose_popular")
+        self.assertEqual(self.call("read", model="build")["data"]["source"], self.build["source"])
+        self.assertFalse(w.automation.dispatch(dict(method="select", control="otp_build", value="otp:2"))["ok"])
+        w.companion.export.assert_not_called()
+
     def test_toggles_and_no_retries_on_different_variant(self):
         self.call("click", control="menu_settings")
         self.assertFalse(any(self.call("read",model="autoImport")["data"]["enabled"].values()))

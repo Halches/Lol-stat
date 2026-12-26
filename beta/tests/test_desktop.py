@@ -12,7 +12,7 @@ from urllib.error import HTTPError
 from desktop.worker import Companion, allied_role_slots, draft_roster, load_build, unavailable_draft_champions
 from lcu import LCU
 from desktop.draft_analysis import DraftProfiles, describe_profile
-from desktop.draft_stats import available_suggestions, fetch_champion_statistics
+from desktop.draft_stats import available_suggestions, fetch_damage, fetch_suggestions
 from desktop.extra_builds import (
     add_pro_ranks, lane_opponent, personal_build, special_options, specialist_builds,
     situational_items, tournament_builds, uncommon_build,
@@ -553,12 +553,13 @@ class DraftRosterTests(unittest.TestCase):
                   "counters": [{"cid": 103, "n": 450, "vsWr": 48, "d2": -1.5},
                                {"cid": 238, "n": 420, "vsWr": 55, "d2": 2.5}]}
         request = Mock(return_value=source)
-        result = fetch_champion_statistics(self.catalog, "enemies", "Viktor", 112, None, build, request)
-        self.assertEqual(result["damage"], [1300, 19000, 150])
+        details = fetch_damage(self.catalog, "Viktor", 112, None, build)
+        self.assertEqual(details["damage"], [1300, 19000, 150])
+        result = fetch_suggestions(self.catalog, "enemies", "Viktor", 112, "MIDDLE", request)
         self.assertEqual(result["suggestions"], [("MIDDLE", "Ahri", 52, 1.5, 450)])
         self.assertIn("&vslane=middle", request.call_args.args[0])
         source["stats"]["vsLane"] = "top"
-        self.assertIsNone(fetch_champion_statistics(self.catalog, "enemies", "Viktor", 112, None, build, request)["suggestions"])
+        self.assertIsNone(fetch_suggestions(self.catalog, "enemies", "Viktor", 112, "MIDDLE", request))
 
 
 class ManualDraftRoleTests(unittest.TestCase):
@@ -836,8 +837,7 @@ class ExtraBuildTests(unittest.TestCase):
             ["2503_3111_3100", 80, 4, 400], ["3152_3111_2503", 65, 1, 100],
             ["4637_3111_2503", 100, .01, 1],
         ]}
-        with patch("desktop.extra_builds.specialist_build_data", return_value=raw):
-            options = specialist_builds(catalog, "Viktor", "MIDDLE", 112)
+        options = specialist_builds(catalog, "Viktor", "MIDDLE", raw)
         self.assertEqual([build["sample"] for build in options.values()], [1400, 400, 100])
         parsed = {"pick": options["otp:1"]["variant"] | {"core": [2503, 3020, 3100], "wr_core": 54,
                   "spells": ["SummonerFlash", "SummonerDot"], "start": []}, "win": None}

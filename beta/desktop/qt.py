@@ -12,6 +12,7 @@ from PySide6.QtWidgets import (
 )
 
 from desktop.auto_import import AutoImport
+from desktop.build_compatibility import manual_import_parts
 from desktop.coach import CoachPage
 from desktop.local_access import MODE_KEY, MODES as API_MODES, LocalAccess
 from desktop.profile_memory import RETENTION, Privacy, ProfileMemory
@@ -120,6 +121,7 @@ class Window(QWidget):
         self.draft_key = None
         self.flow_generation = None
         self.choice = None
+        self.chosen_manually = False
         self.draft_build = None
         self.applied_build = self.pending_build = None
         self.match_build = None
@@ -307,9 +309,8 @@ class Window(QWidget):
         self.build_source_button.setIcon(navigation_icon("external"))
         build_contents.addWidget(self.build_source_button, alignment=Qt.AlignmentFlag.AlignLeft)
         item_header = QHBoxLayout()
-        self.item_heading = label("Порядок покупки", "captionStrong")
-        item_header.addWidget(self.item_heading)
-        item_header.addStretch()
+        self.item_heading = label("Порядок покупки", "captionStrong", wrap=True)
+        item_header.addWidget(self.item_heading, 1)
         self.stats = label("", "chip")
         item_header.addWidget(self.stats)
         build_contents.addLayout(item_header)
@@ -1396,6 +1397,7 @@ class Window(QWidget):
             self.paint_snapshot()
         elif self.snapshot.get("phase") == "draft" and choice in self.snapshot.get("buildOptions", {}):
             self.choice = choice
+            self.chosen_manually = True
             self.paint_snapshot()
 
     def choose_special_build(self, combo, index):
@@ -1435,7 +1437,7 @@ class Window(QWidget):
         focused = button.hasFocus()
         draft_key = self.snapshot.get("draftKey")
         draft_id = draft_key[3] if draft_key else None
-        parts = selected_parts or (("runes",) if restore else ("spells",) if spells_only else ("runes", "items"))
+        parts = selected_parts or (("runes",) if restore else manual_import_parts(self.shown_build, spells_only))
         self.auto_import.record(parts)
         self.pending_build = (self.flow_generation, draft_key, self.shown_build) if "items" in parts else None
         self.set_notice("Автоимпорт…" if selected_parts else "Импортируем…", draft_key=draft_key)
@@ -1583,15 +1585,17 @@ class Window(QWidget):
                 or draft_key is None and phase not in {"game", "ended"}):
             self.flow_generation, self.draft_key = generation, draft_key
             self.choice = self.draft_build = None
+            self.chosen_manually = False
         if self.applied_build and (self.applied_build[0] != generation or phase not in DRAFT_PHASES | {"game"}):
             self.applied_build = None
         choice = self.preview_choice if home else self.choice
-        if options and choice not in options:
+        if options and (choice not in options or (drafting and not self.chosen_manually and "pick" in options)):
             choice = next(iter(options))
             if home:
                 self.preview_choice = choice
             else:
                 self.choice = choice
+                self.chosen_manually = False
         build = options.get(choice) or (None if home else self.snapshot.get("build"))
         if drafting:
             self.draft_build = build
@@ -1599,7 +1603,7 @@ class Window(QWidget):
         if phase == "game" and draft_key is not None:
             if self.applied_build and self.applied_build[:2] == (generation, draft_key):
                 self.draft_build = self.applied_build[2]
-            elif self.draft_build is None:
+            elif self.draft_build is None or (self.draft_build.get("riotFallback") and build and build.get("items")):
                 self.draft_build = build
             self.match_build = build = self.draft_build
         self.live_feed.build = self.match_build
@@ -1641,7 +1645,18 @@ class Window(QWidget):
     def paint_build_controls(self, build, options, choice, *, home, phase):
         can_choose = home or phase == "draft"
         self.paint_special_builds(options, choice, can_choose)
-        self.item_heading.setText((build or {}).get("itemHeading") or "Порядок покупки")
+        reserve = (build or {}).get("riotFallback")
+        heading = (build or {}).get("itemHeading") or "Порядок покупки"
+        if reserve:
+            if can_choose and any(key.startswith("otp:") for key in options):
+                heading = "Сборки с предметами в списке «Мейнеры»"
+            elif can_choose and any(option.get("items") for option in options.values()):
+                heading = "Выберите другую сборку для просмотра предметов"
+            elif self.snapshot.get("buildsLoading"):
+                heading = "Загружаем сборки с предметами…"
+            else:
+                heading = "На странице Riot нет рекомендаций предметов"
+        self.item_heading.setText(heading)
         equipped = {item["id"] for item in (build or {}).get("items", [])}
         alternates = [f"{item['name']} · {item['reason']}" for item in self.snapshot.get("situationalItems", [])
                      if item["id"] not in equipped]
@@ -1676,9 +1691,12 @@ class Window(QWidget):
                                    'Импортировать руны' if can_import_runes else 'Импортировать предметы')
         lock_hint = "Зафиксируйте чемпиона в клиенте LoL, чтобы применить сборку."
         awaiting_lock = phase == "draft" and not self.snapshot.get("locked") and not self.snapshot.get("draftInterrupted")
-        explanations = [*compatibility.get('errors', []), *compatibility.get('warnings', [])]
-        if (build or {}).get('riotFallback'):
-            explanations.insert(0, 'Резерв Riot: руны и подтверждённые заклинания. Рекомендаций предметов нет.')
+        if reserve:
+            explanations = [message for part in ('runes', 'spells')
+                            for message in checked_parts.get(part, {}).get('errors', [])]
+        else:
+            explanations = list(compatibility.get('errors', []))
+        explanations.extend(compatibility.get('warnings', []))
         hint = lock_hint if awaiting_lock else ' '.join(dict.fromkeys(explanations))
         self.import_hint.setText(hint)
         self.import_hint.setVisible(bool(hint))

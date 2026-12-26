@@ -63,50 +63,6 @@ def patch_key(version):
     return ".".join((version or "").split(".")[:2])
 
 
-def otp_url(champion, role):
-    slug = core.LOLA_FIX.get(champion, champion.lower())
-    filters = urlencode({"lane": core.LOLA_LANE[role], "tier": "1trick", "region": "euw"})
-    return f"https://lolalytics.com/lol/{slug}/build/?{filters}"
-
-
-def specialist_build_data(catalog, champion, role, cid):
-    request = Request(otp_url(champion, role), headers={"User-Agent": "LoL Helper Beta"})
-    with urlopen(request, timeout=4) as response:
-        page = read_limited(response, 4_000_000).decode("utf-8")
-    snapshot = re.search(r'<script type="qwik/json">(.+?)</script>', page, re.DOTALL)
-    if not snapshot:
-        return None
-    objects = parse_json(snapshot[1])["objs"]
-
-    # Resolve only the rendered page's build payload and selected filters.
-    budget = 100_000
-    def value(ref, depth=0):
-        nonlocal budget
-        budget -= 1
-        if depth > 10 or budget < 0:
-            raise ValueError("Unexpected build page structure")
-        element = objects[int(ref, 36)]
-        if isinstance(element, dict):
-            return {key: value(item, depth + 1) for key, item in element.items()}
-        if isinstance(element, list):
-            return [value(item, depth + 1) for item in element]
-        return element
-
-    filters = next((obj for obj in objects if isinstance(obj, dict) and {"champion", "tier", "region", "lane", "path"} <= obj.keys()), None)
-    lane = core.LOLA_LANE[role]
-    if not filters or [value(filters[key]) for key in ("tier", "region", "lane")] != ["1trick", "euw", lane]:
-        return None
-    fields = ("header", "response", "summary", "builtBootSet3")
-    payload = next((obj for obj in objects if isinstance(obj, dict) and set(fields) <= obj.keys()), None)
-    if not payload:
-        return None
-    header = value(payload["header"])
-    if (value(payload["response"]).get("valid") is not True or str(header.get("cid")) != str(cid)
-            or header.get("patch") != patch_key(catalog["patch"]) or header.get("lane") != lane or header.get("queue") != 420):
-        return None
-    return {key: value(payload[key]) for key in ("summary", "builtBootSet3")}
-
-
 def observed_cores(catalog, raw):
     rows = raw.get("builtBootSet3")
     if not isinstance(rows, list):
@@ -129,7 +85,7 @@ def statistical_build(catalog, champion, role, baseline, observed, title, source
     if not baseline:
         return None
     items, rate, share, matches = observed
-    build = match_build(catalog, champion, role, title=title, source=source,
+    build = match_build(catalog, champion, role, title=title, source=source, mapId=11, queueId=420,
                         page=(baseline["prim"], baseline["sec"], baseline["perks"], baseline["shards"]),
                         spells=[core.SPELL_ID.get(spell) for spell in baseline["spells"]], items=items,
                         itemHeading="Основа сборки", sample=matches, winRate=rate, coreShare=share)
@@ -141,8 +97,7 @@ def statistical_build(catalog, champion, role, baseline, observed, title, source
     return build
 
 
-def specialist_builds(catalog, champion, role, cid):
-    raw = specialist_build_data(catalog, champion, role, cid)
+def specialist_builds(catalog, champion, role, raw):
     if not raw or not (baseline := core.parse_lola_full(raw)):
         return {}
     builds = {}
@@ -389,7 +344,7 @@ def personal_build(catalog, champion, role, cid, client):
     return None
 
 
-def load_specials(catalog, champion, role, cid, client):
+def load_match_builds(catalog, champion, role, cid, client):
     try:
         tournaments = tournament_builds(catalog, champion, role)
     except SOURCE_ERRORS:
@@ -402,11 +357,7 @@ def load_specials(catalog, champion, role, cid, client):
         personal = personal_build(catalog, champion, role, cid, client)
     except SOURCE_ERRORS:
         personal = None
-    try:
-        specialists = specialist_builds(catalog, champion, role, cid)
-    except SOURCE_ERRORS:
-        specialists = {}
-    return tournaments, personal, specialists
+    return tournaments, personal
 
 
 def special_options(tournaments, personal, opponent, names):
