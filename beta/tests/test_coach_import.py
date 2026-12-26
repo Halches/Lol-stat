@@ -406,6 +406,63 @@ class PanelTests(unittest.TestCase):
         w.snapshot["draftInterrupted"] = True
         self.assertFalse(w.auto_import.ready(20))
 
+    def test_shop_priority_is_scoped_to_last_items_attempt_in_current_draft(self):
+        self.show_riot_draft(locked=True)
+        w = self.window
+        runes_only = w.snapshot["buildOptions"]
+        self.companion.build = {"pick": self.build}
+        normal = self.companion.visible_builds()
+        w.snapshot["buildOptions"] = normal
+        w.paint_snapshot()
+        priority = dict(status="prepared", title="LoL Helper: Виктор", championKey="Viktor",
+                        priority=True, sortrank=2147483647, selected=None)
+
+        def read():
+            return self.call("read", model="autoImport")["data"]
+
+        with (patch.object(w.executor, "submit_priority", side_effect=lambda *a, **kw: Future()) as submit,
+              patch.object(w.executor, "submit", return_value=Future())):
+            w.security_mode.setCurrentIndex(w.security_mode.findData("control"))
+            denied = w.automation.dispatch(dict(method="click", control="import_build", allowHidden=True))
+            self.assertEqual(denied["error"]["code"], "permission_denied")
+            self.assertIsNone(read()["shopPriority"])
+            submit.assert_not_called()
+            w.security_mode.setCurrentIndex(w.security_mode.findData("full"))
+            self.call("click", control="import_build")
+            self.assertIn("items", submit.call_args.kwargs["manual_parts"])
+            w.export_job.set_result(dict(itemsSaved=True, shopPriority=priority, results=["Сохранено"]))
+            w.poll()
+            self.assertEqual(read()["shopPriority"], priority)
+            self.assertIsNone(read()["shopPriority"]["selected"])
+
+            w.snapshot["buildOptions"] = runes_only
+            w.paint_snapshot()
+            self.call("click", control="import_build")
+            self.assertEqual(tuple(submit.call_args.kwargs["manual_parts"]), ("runes",))
+            w.export_job.set_result(dict(results=["Руны применены"]))
+            w.poll()
+            self.assertEqual(read()["shopPriority"], priority)
+
+            w.snapshot["buildOptions"] = normal
+            w.paint_snapshot()
+            self.call("click", control="import_build")
+            self.assertTrue(read()["pending"])
+            self.assertIsNone(read()["shopPriority"])
+            conflict = dict(status="conflict", selected=None)
+            w.export_job.set_result(dict(itemsSaved=True, shopPriority=conflict, results=["Конфликт"]))
+            w.poll()
+            self.assertEqual(read()["shopPriority"], conflict)
+            w.snapshot["flowGeneration"] += 1
+            w.paint_snapshot()
+            self.assertIsNone(read()["shopPriority"])
+
+            self.call("click", control="import_build")
+            w.snapshot["draftKey"][-1] += 1
+            w.paint_snapshot()
+            w.export_job.set_result(dict(itemsSaved=True, shopPriority=priority, results=["Сохранено"]))
+            w.poll()
+            self.assertIsNone(read()["shopPriority"])
+
     def test_draft_poll_queues_only_selected_parts_and_retains_imported_build(self):
         self.call("click", control="menu_settings")
         for name in ("items", "spells"):
@@ -427,14 +484,18 @@ class PanelTests(unittest.TestCase):
             w.poll()
             self.assertEqual(submit.call_args.kwargs["selected_parts"], ("spells", "items"))
             self.assertEqual(submit.call_args.kwargs["revision"], "shown")
-            job.set_result(dict(itemsSaved=True, results=["Сохранено"]))
+            priority = dict(status="prepared", championKey="Viktor", title="LoL Helper: Виктор",
+                            priority=True, sortrank=2147483647, selected=None)
+            job.set_result(dict(itemsSaved=True, shopPriority=priority, results=["Сохранено"]))
             with patch.object(w.executor,"submit",return_value=Future()):
                 w.poll()
             submit.assert_called_once()
+        self.assertEqual(self.call("read", model="autoImport")["data"]["shopPriority"], priority)
         w.snapshot["buildOptions"]["pick"] = dict(build, revision="other")
         w.paint_snapshot()
         w.snapshot.update(phase="game", draft=None)
         w.paint_snapshot()
+        self.assertIsNone(self.call("read", model="autoImport")["data"]["shopPriority"])
         self.assertEqual(w.match_build["revision"], "shown")
 
     def test_match_panel_requires_focus_and_clears_after_switch(self):

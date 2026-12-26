@@ -43,6 +43,8 @@ class AutoImport:
         self.waiting = None
         self.last = []
         self.last_key = ""
+        self.shop_context = None
+        self.shop_priority = None
 
     def register(self, api):
         for name, widget in self.toggles.items():
@@ -59,7 +61,16 @@ class AutoImport:
     def handled(self):
         return self.settings.value("import/handled/" + self.key(), "", type=str).split()
 
+    def _shop_context(self):
+        snap = self.window.snapshot
+        if snap.get("phase") == "draft" and snap.get("locked") and not snap.get("draftInterrupted") and self.key():
+            return snap.get("flowGeneration"), snap.get("queueId"), tuple(snap["draftKey"])
+        return None
+
     def record(self, parts):
+        if "items" in parts:
+            self.shop_context = self._shop_context()
+            self.shop_priority = None
         if not self.key():
             return
         gid = self.key().split("/")[0]
@@ -71,13 +82,20 @@ class AutoImport:
         self.last_key = self.key()
         self.last = []
 
+    def finish_items(self, report):
+        if self.shop_context is not None and self.shop_context == self._shop_context():
+            self.shop_priority = report.get("shopPriority")
+
     def state(self):
         return dict(enabled={part: box.isChecked() for part, box in self.toggles.items()},
                     gamePatch=self.window.snapshot.get("gamePatch"),
                     handled=self.handled() if self.key() else [], pending=self.window.export_job is not None,
+                    shopPriority=self.shop_priority if self.shop_context == self._shop_context() else None,
                     results=self.last if self.last_key == self.key() else [], protection=self.window.snapshot.get("runeGuard") or {})
 
     def refresh(self):
+        if self.shop_context != self._shop_context():
+            self.shop_context = self.shop_priority = None
         snap = self.window.snapshot
         guard = snap.get("runeGuard") or {}
         remaining = guard.get("changedSlots") or []

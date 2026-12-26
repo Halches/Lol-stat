@@ -28,6 +28,7 @@ import rune_catalog
 from response_limits import CATALOG_BYTES, IncompleteResponse, parse_json, read_encoded, read_limited, urlopen
 from match_history import journal_profile
 from desktop.task_queue import QueueExecutor
+from desktop import shop_items
 from desktop.game_capture import GAME_EXECUTABLE, foreground_game
 from desktop.coach_data import comparison_points, eligible, load_review, matchup
 from desktop.rune_guard import account_id
@@ -896,6 +897,10 @@ class Companion:
         game = session.get("gameData") or {}
         queue = (game.get("queue") or {}).get("id")
         self.queue_id = queue
+        # Не убираем страницу при пропадании связи, загрузке матча или переподключении.
+        if (phase in ENDED | {"None", "Lobby", "Matchmaking", "ReadyCheck"}
+                or phase == "ChampSelect" and queue and queue not in SUPPORTED_QUEUES):
+            shop_items.discard(getattr(self.lcu, "install_dir", None))
         if self.lcu.port and not self.euw and now >= self.region_after:
             region = self.lcu.region()
             self.platform = region.upper() if isinstance(region, str) and re.fullmatch(r"[A-Za-z0-9]{2,10}", region) else None
@@ -945,6 +950,12 @@ class Companion:
         ids = {key: cid for cid, key in self.catalog["ids"].items()}
         self.draft_profiles.apply(roster, draft, self.lcu, self.context_executor, now, ids)
         target = self.draft_target(draft, game_id=draft_id, roster=roster)
+        # Неполный ответ без роли или действий пика не отменяет уже выполненный импорт.
+        if draft.get("gameId"):
+            own = next((p for p in draft.get("myTeam", [])
+                        if p.get("cellId") == draft.get("localPlayerCellId")), {})
+            shop_items.discard(getattr(self.lcu, "install_dir", None), draft_id=draft_id,
+                               champion=own.get("championId"))
         if not target:
             self.clear_build()
             return {"phase": "pick", "build": None, "matchId": None, "draft": roster}
@@ -1179,15 +1190,39 @@ class Companion:
         if not confirmed_draft():
             return {"results": [*results, "Подтверждение драфта потеряно. Набор предметов не добавлен."],
                     'compatibility': compatibility}
+        saved = []
         try:
-            items = self.lcu.set_items(None, key[2], build["sets"], None, 11, draft_session=confirmed_draft)
+            items = self.lcu.set_items(None, key[2], build["sets"], None, 11, draft_session=confirmed_draft,
+                                       on_saved=lambda owner, page: saved.append((owner, page)))
         except SOURCE_ERRORS:
             items = False
+        report = {"results": results, "compatibility": compatibility, "itemsSaved": bool(items)}
+        if items and saved:
+            owner, page = saved[0]
+            root = self.lcu.install_dir
+
+            def same_pick():
+                try:
+                    user = self.lcu.call("/lol-summoner/v1/current-summoner") or {}
+                    return ((user.get("summonerId") or user.get("accountId")) == owner
+                            and confirmed_draft() and self.lcu.install_dir == root)
+                except SOURCE_ERRORS:
+                    return False
+
+            priority = shop_items.prepare(root, key, page, same_pick)
+            report["shopPriority"] = priority
+            results.append({
+                "prepared": "Набор добавлен с приоритетом в магазине",
+                "conflict": "Набор добавлен. Файл приоритета занят или изменён.",
+                "cancelled": "Набор добавлен. Драфт изменился до назначения приоритета.",
+                "unavailable": "Набор добавлен. Не удалось задать приоритет в магазине.",
+            }[priority["status"]])
+            return report
         if not items and getattr(self.lcu, "last_error", "") == lcu.ITEM_SETS_CHANGED:
             results.append(lcu.ITEM_SETS_CHANGED)
         else:
             results.append("Набор предметов добавлен" if items else "Набор предметов не добавлен")
-        return {"results": results, "compatibility": compatibility, "itemsSaved": bool(items)}
+        return report
 
 
 def draft_maps_match(flow, draft):

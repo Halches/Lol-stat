@@ -8,7 +8,7 @@ from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
-from desktop import worker
+from desktop import shop_items, worker
 from desktop.build_compatibility import check_build
 from desktop.worker import DDRAGON, Companion, load_riot_build, public_catalog
 from lcu import LCU
@@ -55,6 +55,15 @@ class ReliabilityTests(unittest.TestCase):
     def test_manual_and_automatic_items_share_verified_lcu_import(self):
         adapter = LCU()
         self.client.set_items.side_effect = adapter.set_items
+        folder = TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        root = self.client.install_dir = Path(folder.name)
+        (root / 'LeagueClientUx.exe').touch()
+        (root / 'Config').mkdir()
+        shop = root / 'Config/Global/Recommended' / shop_items.FILENAME
+        flow = self.client.call.return_value
+        self.client.call.side_effect = lambda path: (
+            {'summonerId': 7} if path == '/lol-summoner/v1/current-summoner' else flow)
         personal = dict(uid='personal', title='Мой набор', sortrank=2147483647)
         collection = {'itemSets': [personal]}
         calls = []
@@ -67,20 +76,69 @@ class ReliabilityTests(unittest.TestCase):
                 collection.update(copy.deepcopy(body))
             return copy.deepcopy(collection)
         adapter.call = call
-        self.assertTrue(self.export()['itemsSaved'])
+        manual = self.export()
+        self.assertTrue(manual['itemsSaved'])
+        self.assertEqual(manual['shopPriority']['status'], 'prepared')
+        self.assertIsNone(manual['shopPriority']['selected'])
+        page = json.loads(shop.read_bytes())
+        self.assertEqual(page['uid'], collection['itemSets'][1]['uid'])
+        self.assertEqual(page['blocks'], collection['itemSets'][1]['blocks'])
+        self.assertEqual(page['championKey'], 'Viktor')
         self.assertEqual(calls, ['GET', 'GET', 'PUT', 'GET'])
         self.assertEqual(collection['itemSets'][0], personal)
         self.assertNotIn('sortrank', collection['itemSets'][1])
         self.assertNotIn('priority', collection['itemSets'][1])
         self.client.set_runes.reset_mock()
         shown = self.companion.visible_builds()['pick']
+        shop.unlink()  # На повторном импорте LCU не делает PUT, приоритет всё равно нужен.
         result = self.companion.export(list(self.companion.build_key), 'pick', selected_parts=['items'],
                                        revision=shown['revision'])
         self.assertTrue(result['itemsSaved'])
-        self.assertEqual(result['results'], ['Набор предметов добавлен'])
+        self.assertEqual(result['shopPriority'], manual['shopPriority'])
+        self.assertEqual(json.loads(shop.read_bytes()), page)
+        self.assertIn('приоритетом', result['results'][0])
         self.assertEqual(calls, ['GET', 'GET', 'PUT', 'GET', 'GET'])
         self.client.set_runes.assert_not_called()
         self.client.set_spells.assert_not_called()
+
+        # Временная потеря связи не означает выход из матча.
+        self.client.call.side_effect = None
+        self.client.call.return_value = {}
+        self.companion.read_status(1)
+        self.assertTrue(shop.is_file())
+        self.client.call.return_value = {'phase': 'Lobby'}
+        self.companion.read_status(2)
+        self.assertFalse(shop.exists())
+        self.assertEqual(collection['itemSets'][0], personal)
+
+    def test_priority_rechecks_owner_and_pick_after_item_save(self):
+        with TemporaryDirectory() as folder:
+            root = self.client.install_dir = Path(folder)
+            (root / 'LeagueClientUx.exe').touch()
+            (root / 'Config').mkdir()
+            page = dict(title='LoL Helper: Виктор', uid='owned', associatedChampions=[112],
+                        associatedMaps=[11], blocks=[{'type': 'Старт', 'items': [{'id': '3157', 'count': 1}]}])
+            flow = self.client.call.return_value
+            def save(*args, **kwargs):
+                kwargs['on_saved'](7, page)
+                return True
+            self.client.set_items.side_effect = save
+            for cause in ('account', 'pick', 'directory'):
+                def call(path):
+                    if path != '/lol-summoner/v1/current-summoner':
+                        return flow
+                    if cause == 'pick':
+                        self.client.champ_select.return_value['gameId'] = 16
+                    if cause == 'directory':
+                        self.client.install_dir = None
+                    return {'summonerId': 8 if cause == 'account' else 7}
+                self.client.call.side_effect = call
+                self.client.champ_select.return_value['gameId'] = 15
+                report = self.export()
+                self.assertTrue(report['itemsSaved'])
+                self.assertEqual(report['shopPriority']['status'], 'cancelled', cause)
+                self.assertFalse(list(root.rglob('*.json')))
+                self.assertFalse(list(root.rglob('*.tmp')))
 
     def test_failed_item_write_does_not_report_saved_items_or_expose_errors(self):
         self.client.set_items.return_value = False
